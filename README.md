@@ -160,6 +160,15 @@ If brightness control doesn't work:
 - On macOS, if the hardware brightness slider is grayed out for an external monitor, install `m1ddc` (`brew install m1ddc`) and restart FlexLux. If it's still grayed out, your display likely doesn't support DDC/CI
 - Check that `screen_brightness_control` supports your hardware
 
+### Hardware brightness stopped working after a monitor firmware update
+
+Some monitors turn off DDC/CI, or hide its menu option, while Variable Refresh Rate (VRR, also called Adaptive-Sync, FreeSync or G-SYNC) is on. A firmware update can also reset the setting. The symptom is that the hardware side of the slider is unavailable, or controls a different screen, and only the artificial darkening overlay affects the monitor.
+
+- Turn off VRR in the monitor's on-screen menu, then check that DDC/CI is enabled.
+- Quit and reopen FlexLux. It looks for hardware brightness only at startup and when the screen setup changes.
+
+Tested with an ASUS ROG Strix OLED XG32UCWMG: after a firmware update, DDC/CI was missing from the menu and FlexLux could not control the monitor's brightness. With VRR off, DDC/CI appeared under System Setup > OSD Setup, and hardware brightness worked again after restarting FlexLux.
+
 ### Hardware brightness not working through a KVM switch or USB-C hub
 
 Hardware brightness uses DDC/CI, which travels over the video cable itself. Many KVM switches and budget USB-C hubs/docks pass the monitor's identity (EDID) but drop DDC/CI traffic, so the display still appears by name while brightness commands fail. The symptom is that the hardware side of the slider is unavailable and only the artificial darkening overlay works.
