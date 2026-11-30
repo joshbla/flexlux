@@ -10,6 +10,8 @@
 - Verify warmth on real Windows hardware: the slider tints every display, the default gamma limit triggers the "Allow Stronger Warmth" offer, the elevated registry change works after sign-in, and quitting restores neutral color. Untested; written on macOS.
 - Verify warmth on Linux X11 (XRandR gamma): tint applies per CRTC, quitting restores, and the panel hides warmth under Wayland. Untested.
 
+- Verify the Windows monitor-enumeration patch (it prefers the active monitor when a closed laptop panel shares an output) with the lid open, with two external monitors, and in mirror mode. Checked only with the lid closed and one external monitor. Recheck the patch before upgrading the pinned screen-brightness-control.
+- Verify the schedule's Morning brightness on a real morning: with "Brighten back in the morning" off the screen stays dimmed after night; with it on, wake up ends at the shown percent and the day stays there. Checked only by code review and an offscreen render.
 - Verify hardware brightness detection on Linux: the startup probe offers the right half only for monitors that answer, and detection reruns after a screen change. Checked on Windows (automated tests plus the running build).
 - Verify background brightness I/O on real Windows hardware: dragging the slider and leaving the panel open should stay smooth, including with a monitor whose DDC/CI is blocked (KVM/hub). Simulated slow-monitor checks passed on macOS; not yet run on Windows or Linux.
 
