@@ -560,8 +560,6 @@ class FlexLuxApp(QWidget):
         morning_grid.setVerticalSpacing(6)
         self.morning_brightness_slider, self.morning_brightness_value_label = self._add_night_slider(
             morning_grid, 0, "Morning brightness", _HW_GROOVE)
-        self.morning_brightness_slider.setToolTip(
-            "Hardware brightness wake up ends at; screens without hardware control end undimmed")
         layout.addLayout(morning_grid)
 
         self.schedule_warning_label = QLabel("Wake up must start after wind down ends.")
@@ -1121,7 +1119,6 @@ class FlexLuxApp(QWidget):
         self.night_brightness_slider.setToolTip("Left: darkest  ·  Right: not dimmed")
         self.morning_brightness_value_label.setText(
             f"{self._morning_brightness}%" if self._morning_brighten else f"{self._morning_brightness}% (off)")
-        self.morning_brightness_slider.setEnabled(self._morning_brighten)
 
     def _update_schedule_status(self):
         if not self._schedule_enabled:
@@ -1194,7 +1191,6 @@ class FlexLuxApp(QWidget):
     def _on_morning_brightness_changed(self, value):
         self._morning_brightness = value
         self._update_night_labels()
-        self._show_tooltip_while_dragging(self.morning_brightness_slider)
         self._save_timer.start()
         self._schedule_step()
 
