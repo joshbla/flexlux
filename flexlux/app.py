@@ -105,6 +105,7 @@ class FlexLuxApp(QWidget):
         self._held_until = None
         self._night_warmth = self._SCHEDULE_DEFAULT_NIGHT_WARMTH
         self._night_brightness = self._SCHEDULE_DEFAULT_NIGHT_BRIGHTNESS
+        self._morning_brighten = False
         self._day_brightness = {}
         # True while FlexLux itself moves the controls, so the change is not
         # mistaken for the user's.
@@ -305,6 +306,7 @@ class FlexLuxApp(QWidget):
         s.remove("schedule/night_brightness")
         self._night_brightness = max(0, min(100, s.value(
             "schedule/night_dimming", self._SCHEDULE_DEFAULT_NIGHT_BRIGHTNESS, type=int)))
+        self._morning_brighten = s.value("schedule/morning_brighten", False, type=bool)
         self._held_darkening = {}
         if s.contains("schedule/held_until"):
             self._held_until = datetime.fromisoformat(s.value("schedule/held_until", type=str))
@@ -350,6 +352,7 @@ class FlexLuxApp(QWidget):
         self.settings.setValue("schedule/day_start", self._schedule.day_start)
         self.settings.setValue("schedule/night_warmth", self._night_warmth)
         self.settings.setValue("schedule/night_dimming", self._night_brightness)
+        self.settings.setValue("schedule/morning_brighten", self._morning_brighten)
         for name, value in self._day_brightness.items():
             self.settings.setValue(f"schedule/day_brightness/{name}", value)
         self.settings.sync()
@@ -541,6 +544,13 @@ class FlexLuxApp(QWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         layout.addLayout(grid)
+
+        self.morning_brighten_checkbox = PanelCheckBox("Brighten back in the morning")
+        self.morning_brighten_checkbox.setStyleSheet(_CHECKBOX_STYLE)
+        self.morning_brighten_checkbox.setToolTip(
+            "During wake up and the day, return each screen to the brightness last set during the day. "
+            "Off: the schedule only ever darkens.")
+        layout.addWidget(self.morning_brighten_checkbox)
 
         self.schedule_warning_label = QLabel("Wake up must start after wind down ends.")
         self.schedule_warning_label.setStyleSheet(_WARNING_LABEL_STYLE)
@@ -1059,10 +1069,12 @@ class FlexLuxApp(QWidget):
         if self.night_warmth_slider is not None:
             self.night_warmth_slider.valueChanged[int].connect(self._on_night_warmth_changed)
         self.night_brightness_slider.valueChanged[int].connect(self._on_night_brightness_changed)
+        self.morning_brighten_checkbox.toggled.connect(self._on_morning_brighten_toggled)
 
     def _sync_schedule_widgets(self):
         """Show the schedule state in the panel without triggering handlers."""
         widgets = [self.schedule_checkbox, self.schedule_page_checkbox, self.night_brightness_slider,
+                   self.morning_brighten_checkbox,
                    *self._schedule_time_edits()]
         if self.night_warmth_slider is not None:
             widgets.append(self.night_warmth_slider)
@@ -1077,6 +1089,7 @@ class FlexLuxApp(QWidget):
         if self.night_warmth_slider is not None:
             self.night_warmth_slider.setValue(self._night_warmth)
         self.night_brightness_slider.setValue(self._night_brightness)
+        self.morning_brighten_checkbox.setChecked(self._morning_brighten)
         for widget in widgets:
             widget.blockSignals(False)
         self.schedule_warning_label.hide()
@@ -1151,6 +1164,11 @@ class FlexLuxApp(QWidget):
         self._night_brightness = value
         self._update_night_labels()
         self._show_tooltip_while_dragging(self.night_brightness_slider)
+        self._save_timer.start()
+        self._schedule_step()
+
+    def _on_morning_brighten_toggled(self, enabled):
+        self._morning_brighten = enabled
         self._save_timer.start()
         self._schedule_step()
 
@@ -1241,6 +1259,11 @@ class FlexLuxApp(QWidget):
                                                             self._night_brightness))
                 target = round(target)
                 current = self.sliders[i].value()
+                if not self._morning_brighten or phase in (WIND_DOWN, NIGHT):
+                    # Raising brightness is opt-in and only in the morning;
+                    # otherwise a screen darker than the schedule's level is
+                    # left alone.
+                    target = min(target, current)
                 value = step_toward(current, target, self._SCHEDULE_BRIGHTNESS_STEP)
                 if value != current:
                     self._set_scheduled_brightness(i, value)
@@ -1330,6 +1353,7 @@ class FlexLuxApp(QWidget):
         self._schedule = self._SCHEDULE_DEFAULT
         self._night_warmth = self._SCHEDULE_DEFAULT_NIGHT_WARMTH
         self._night_brightness = self._SCHEDULE_DEFAULT_NIGHT_BRIGHTNESS
+        self._morning_brighten = False
         self._day_brightness = {}
         self._held_darkening = {}
         for i, slider in enumerate(self.sliders):
