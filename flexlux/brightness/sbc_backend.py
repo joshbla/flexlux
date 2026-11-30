@@ -23,6 +23,49 @@ _INFO_KEYS = (
     'model', 'name', 'serial', 'uid', '_methods',
 )
 
+_DISPLAY_DEVICE_ACTIVE = 0x1
+
+
+def _active_display_devices():
+    """Yield one monitor device per desktop screen, preferring the active one.
+
+    Replaces sbc.windows.enum_display_devices, which takes the first monitor
+    Windows lists under each screen's display output. A closed laptop panel
+    can share an output with the external monitor actually in use and be
+    listed first; sbc then matched the closed panel and dropped the external
+    monitor entirely, leaving it overlay-only.
+
+    sbc pairs these devices by position with the physical monitor handles, so
+    each screen must still yield exactly one device. When exactly one child is
+    active it is the screen's monitor; otherwise (mirroring, or nothing
+    reported active) sbc's own choice of the first child is kept.
+    """
+    import pywintypes
+    import win32api
+
+    for pyhandle, _, _ in win32api.EnumDisplayMonitors():
+        output = win32api.GetMonitorInfo(pyhandle.handle)['Device']
+        children = []
+        # The same five indexes sbc tries, skipping any that fail as it does.
+        for index in range(5):
+            try:
+                # EDD_GET_DEVICE_INTERFACE_NAME (1) fills DeviceID, as in sbc.
+                children.append(win32api.EnumDisplayDevices(output, index, 1))
+            except pywintypes.error:
+                continue
+        if not children:
+            continue
+        active = [d for d in children if d.StateFlags & _DISPLAY_DEVICE_ACTIVE]
+        yield active[0] if len(active) == 1 else children[0]
+
+
+if platform.system() == "Windows":
+    if hasattr(sbc.windows, "enum_display_devices"):
+        sbc.windows.enum_display_devices = _active_display_devices
+    else:
+        log.warning("screen_brightness_control no longer has enum_display_devices; "
+                    "a monitor sharing an output with a closed laptop panel may be missed")
+
 
 class _BrightnessWorker:
     """Runs sbc brightness reads and writes on one background thread.
