@@ -15,9 +15,11 @@
 - Verify hardware brightness detection on Linux: the startup probe offers the right half only for monitors that answer, and detection reruns after a screen change. Checked on Windows (automated tests plus the running build).
 - Verify background brightness I/O on real Windows hardware: dragging the slider and leaving the panel open should stay smooth, including with a monitor whose DDC/CI is blocked (KVM/hub). Simulated slow-monitor checks passed on macOS; not yet run on Windows or Linux.
 
+- Verify the primary monitor choice on real displays: the marker fits beside each name, and with monitors unlinked the evening schedule warms and dims only the chosen monitor (macOS: built-in plus external). On Windows/Linux, check that monitors report an EDID serial so they can be chosen. Checked only with faked monitors offscreen.
+
 ## Bugs
 
-- Windows/Linux: monitors are matched to screens by list order because the sbc backend reports no display bounds, so dimming one monitor's slider can darken a different screen. This positional mapping is also a hidden fallback in the overlay setup.
+- Windows/Linux: monitors are matched to screens by list order because the sbc backend reports no display bounds, so dimming one monitor's slider can darken a different screen. This positional mapping is also a hidden fallback in the overlay setup. It also means a primary-only evening schedule can dim the wrong screen there, and warmth cannot be limited to the primary at all.
 - macOS: "Launch at Startup" saved the App Translocation path when the app was first run from a quarantined download, so login launch silently failed (launchd exit 78). Write a stable path or refuse to enable autostart while translocated.
 - macOS: the brightness-key interceptor logs to `flexlux.brightness.mac_keys` instead of the `FlexLux` logger, so its start/failure messages never reach `FlexLux.log`.
 

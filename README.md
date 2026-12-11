@@ -117,13 +117,29 @@ The executable will be created in the `dist/` directory.
 
 On macOS, displays that are mirroring each other are darkened through each display's own color output instead of the shared overlay, so each one dims independently and can be taken all the way to black.
 
+### Primary monitor
+
+With more than one monitor, each monitor's name has a **Primary** marker at the right end (just a dot when the name leaves too little room; a name too long to fit is shortened, and its tooltip shows it in full). Click a marker to make that monitor primary (the filled dot shows the choice) and click it again to clear it. FlexLux never picks a primary on its own. The choice matters only while **Link Monitors** is unchecked (the markers are faded while it is checked):
+
+- **Linked**, or **no primary chosen**: Warmth and the daily schedule apply to every monitor.
+- **Unlinked with a primary**: Warmth and the daily schedule apply only to the primary. The other monitors stay wherever you set them, and changing them never pauses the schedule. When a monitor stops being scheduled (unlinking, choosing another primary, or the primary being unplugged), its warmth is cleared and its brightness is left as it is; a monitor that joins takes its current brightness as its daytime brightness.
+- **Primary not connected**: treated as no primary chosen (the marker's tooltip names the missing monitor). The choice is kept and applies again when that monitor is reconnected.
+
+The primary is remembered by the monitor's own identity (its EDID vendor, model and serial number), not by its name or position, so it survives renaming, mirroring and other monitors being plugged or unplugged, including while FlexLux is closed. A monitor that reports no serial number cannot be chosen, since an identical monitor would look the same; its marker is faded and its tooltip says why.
+
+Limitations:
+
+- On Windows and Linux, FlexLux cannot tell which display output belongs to which monitor, so Warmth still tints every display even when a primary is chosen. The marker's tooltip says so.
+- On Windows and Linux, the darkening overlay (the Artificial half of the slider) is placed on screens by list order, because those systems do not report where each monitor is. Scheduled dimming of the primary below the hardware minimum can therefore darken a different screen. Hardware brightness is not affected.
+- On macOS, if the primary display's color output cannot be adjusted, it gets no Warmth, and no other display is tinted in its place.
+
 ### Warmth
 
-The **Warmth** checkbox and slider below the brightness controls tint every display toward orange, from neutral (6500K) at the left to 1200K at the right; about a third of the way along matches macOS Night Shift's warmest setting. Moving the slider turns warmth on; the checkbox turns it off without losing the level. Warmth works on displays that Night Shift skips, such as TVs.
+The **Warmth** checkbox and slider below the brightness controls tint every display (or only the primary monitor; see above) toward orange, from neutral (6500K) at the left to 1200K at the right; about a third of the way along matches macOS Night Shift's warmest setting. Moving the slider turns warmth on; the checkbox turns it off without losing the level. Warmth works on displays that Night Shift skips, such as TVs.
 
 ### Daily schedule
 
-The **Schedule** checkbox below Warmth (also **Daily Schedule** in the tray menu) gradually warms and dims every screen in the evening and brings it back in the morning, following the system clock. The row shows the current phase: Day, Winding down, Night, or Waking up. By default it matches a room light on the same routine:
+The **Schedule** checkbox below Warmth (also **Daily Schedule** in the tray menu) gradually warms and dims every screen (or only the primary monitor; see Primary monitor) in the evening and brings it back in the morning, following the system clock. The row shows the current phase: Day, Winding down, Night, or Waking up. By default it matches a room light on the same routine:
 
 - **Wind down**, 8 PM to midnight: warmth rises steadily from neutral to the night warmth, and brightness falls from each monitor's daytime setting to the night dimming level, quickly at first and leveling off toward midnight (three quarters of the way by 10 PM), which keeps the screen in step with a room light dimming over the same hours.
 - **Night**, midnight to 10 AM: holds the night settings.

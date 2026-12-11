@@ -3,7 +3,7 @@ import time
 from datetime import datetime
 from PyQt5.QtWidgets import (QApplication, QWidget, QSlider, QVBoxLayout, QHBoxLayout, QSystemTrayIcon, QMenu,
                              QAction, QLabel, QMessageBox, QToolTip, QStackedWidget, QPushButton,
-                             QTimeEdit, QAbstractSpinBox, QGridLayout)
+                             QTimeEdit, QAbstractSpinBox, QGridLayout, QLayout)
 from PyQt5.QtGui import QIcon, QCursor, QColor, QPainter
 from PyQt5.QtCore import Qt, QEvent, QTimer, QSettings, QTime, QLocale
 
@@ -16,7 +16,7 @@ from flexlux.platform_ui import get_ui_config
 from flexlux.schedule import (DailySchedule, DAY, WIND_DOWN, NIGHT, WAKE_UP, scheduled_warmth,
                               scheduled_brightness, step_toward, next_time_of_day, dimming_progress)
 from flexlux.utils import resource_path
-from flexlux.widgets import PanelCheckBox
+from flexlux.widgets import PanelCheckBox, PrimaryToggle
 from flexlux import autostart
 
 log = logging.getLogger("FlexLux")
@@ -108,6 +108,12 @@ class FlexLuxApp(QWidget):
         self._morning_brighten = False
         self._morning_brightness = self._SCHEDULE_DEFAULT_MORNING_BRIGHTNESS
         self._day_brightness = {}
+        # Identity (see monitor_identity) and name of the monitor chosen as
+        # primary, or None when none is chosen. It may not be connected; see
+        # _primary_index.
+        self._primary_id = None
+        self._primary_label = None
+        self._scheduled_keys = set()
         # True while FlexLux itself moves the controls, so the change is not
         # mistaken for the user's.
         self._driving = False
@@ -196,14 +202,46 @@ class FlexLuxApp(QWidget):
         if self._backend and self.monitor_names:
             self._hw_capable = [self._backend.has_hardware_control(n) for n in self.monitor_names]
             self._gamma_keys = [self._gamma_key_for(n) for n in self.monitor_names]
+            self._warmth_keys = [self._warmth_key_for(n) for n in self.monitor_names]
+            self._identities = [self._backend.monitor_identity(n) for n in self.monitor_names]
         else:
             self._hw_capable = []
             self._gamma_keys = []
+            self._warmth_keys = []
+            self._identities = []
 
         if not self.monitor_names:
             self.monitor_names = ["Display"]
             self._hw_capable = [False]
             self._gamma_keys = [None]
+            self._warmth_keys = [None]
+            self._identities = [None]
+
+    def _warmth_key_for(self, name):
+        """The backend's key for this monitor's own gamma output, or None when
+        the backend cannot identify it. The key may be missing from the gamma
+        controller when that output's gamma could not be read."""
+        if self._gamma is None:
+            return None
+        key = self._backend.warmth_output_key(name)
+        if key is None:
+            log.info("Cannot tell which display output %s is; as primary, warmth would "
+                     "still tint every display", name)
+        elif key not in self._gamma.keys():
+            log.warning("Gamma for %s (display %s) is unavailable; as primary, it gets no warmth "
+                        "and no other display is tinted", name, key)
+        return key
+
+    def _identity_is_unique(self, monitor_idx):
+        identity = self._identities[monitor_idx]
+        return identity is not None and self._identities.count(identity) == 1
+
+    def _monitor_key(self, monitor_idx):
+        """Key that follows a monitor across detections: its identity, or
+        its name for a monitor without a unique one."""
+        if self._identity_is_unique(monitor_idx):
+            return self._identities[monitor_idx]
+        return "name:" + self.monitor_names[monitor_idx]
 
     def _gamma_key_for(self, name):
         """Gamma controller key for a monitor dimmed through gamma, else None."""
@@ -246,10 +284,36 @@ class FlexLuxApp(QWidget):
             self.overlays = [OverlayWindow()]
             self._overlay_for_monitor = [0 if k is None else None for k in self._gamma_keys]
 
-    def _restore_settings(self):
+    def _restore_settings(self, values_before=None):
+        """values_before: monitor key -> slider value from before the
+        monitors were detected again. A monitor found there keeps its value,
+        even if its name now belongs to a monitor that was unplugged."""
+        # Needed before warmth is applied below, since it decides which
+        # displays the warmth reaches.
+        self._primary_id = None
+        self._primary_label = None
+        if self.settings.contains("primary_monitor"):
+            self._primary_id = self.settings.value("primary_monitor", type=str)
+            if self.settings.contains("primary_monitor_name"):
+                self._primary_label = self.settings.value("primary_monitor_name", type=str)
+        # The monitors connected and driven by the schedule when settings were
+        # last saved, so monitors that changed hands since (unplugged or
+        # plugged in while FlexLux ran or was closed) get the same handover as
+        # when the user changes the primary.
+        snapshot = None
+        if self.settings.contains("schedule/driven") and self.settings.contains("schedule/connected"):
+            snapshot = (set(self.settings.value("schedule/connected", type=list)),
+                        set(self.settings.value("schedule/driven", type=list)))
+        self._scheduled_keys = self._keys_in_schedule()
+        self._update_primary_toggles()
         self._driving = True
         try:
             for i, name in enumerate(self.monitor_names):
+                upper = 200 if self._hw_capable[i] else 100
+                monitor_key = self._monitor_key(i)
+                if values_before is not None and monitor_key in values_before:
+                    self.sliders[i].setValue(max(0, min(upper, values_before[monitor_key])))
+                    continue
                 key = f"brightness/{name}"
                 saved = self.settings.value(key, None)
                 if saved is None:
@@ -260,7 +324,6 @@ class FlexLuxApp(QWidget):
                     log.warning("Ignoring corrupt saved brightness value for %s: %r",
                                 name, saved)
                     continue
-                upper = 200 if self._hw_capable[i] else 100
                 value = max(0, min(upper, value))
                 self.sliders[i].setValue(value)
         finally:
@@ -270,6 +333,9 @@ class FlexLuxApp(QWidget):
                 self.settings.value("warmth/enabled", False, type=bool),
                 self.settings.value("warmth/level", self._WARMTH_DEFAULT_LEVEL, type=int))
         self._load_schedule()
+        if snapshot is not None:
+            connected_before, scheduled_before = snapshot
+            self._hand_over(scheduled_before, connected_before)
         self._sync_schedule_widgets()
         self._schedule_step()
 
@@ -333,6 +399,20 @@ class FlexLuxApp(QWidget):
             self.settings.setValue(f"brightness/{name}", self.sliders[i].value())
         if self.link_checkbox:
             self.settings.setValue("link_monitors", self.link_checkbox.isChecked())
+        # Kept while the primary is disconnected, so it applies again when it
+        # comes back. The name is only for showing.
+        if self._primary_id is None:
+            self.settings.remove("primary_monitor")
+            self.settings.remove("primary_monitor_name")
+        else:
+            self.settings.setValue("primary_monitor", self._primary_id)
+            if self._primary_label is None:
+                self.settings.remove("primary_monitor_name")
+            else:
+                self.settings.setValue("primary_monitor_name", self._primary_label)
+        self.settings.setValue("schedule/connected",
+                               sorted(self._monitor_key(i) for i in range(len(self.monitor_names))))
+        self.settings.setValue("schedule/driven", sorted(self._scheduled_keys))
         if self.warmth_slider is not None:
             self.settings.setValue("warmth/enabled", self.warmth_checkbox.isChecked())
             self.settings.setValue("warmth/level", self.warmth_slider.value())
@@ -403,6 +483,7 @@ class FlexLuxApp(QWidget):
         layout.addSpacing(2)
 
         self.sliders = []
+        self.primary_toggles = []
         multi = len(self.monitor_names) > 1
 
         for i, name in enumerate(self.monitor_names):
@@ -414,6 +495,7 @@ class FlexLuxApp(QWidget):
                 label = QLabel(name)
                 label.setStyleSheet("color: #888888; font-size: 10px; margin: 0; padding: 0;")
                 layout.addWidget(label)
+                self.primary_toggles.append(self._add_primary_toggle(label, i))
 
             slider = QSlider(Qt.Horizontal, self)
             slider.setRange(0, 200)
@@ -429,6 +511,7 @@ class FlexLuxApp(QWidget):
             self.link_checkbox = PanelCheckBox("Link Monitors")
             self.link_checkbox.setStyleSheet(_CHECKBOX_STYLE)
             self.link_checkbox.setChecked(self.settings.value("link_monitors", True, type=bool))
+            self.link_checkbox.toggled.connect(lambda _: self._on_schedule_scope_changed())
             layout.addSpacing(6)
             layout.addWidget(self.link_checkbox)
 
@@ -472,6 +555,23 @@ class FlexLuxApp(QWidget):
         self._fit_current_page()
         self._pages.currentChanged.connect(self._on_page_changed)
         self._wire_schedule_controls()
+
+    def _add_primary_toggle(self, label, monitor_idx):
+        """Place a primary toggle over the empty right end of a monitor's name
+        label, so no other control moves or the panel grows."""
+        name = self.monitor_names[monitor_idx]
+        toggle = PrimaryToggle(label, name)
+        toggle.setStyleSheet("font-size: 10px;")
+        toggle.setAccessibleName(f"Primary monitor: {name}")
+        toggle.clicked.connect(lambda _, idx=monitor_idx: self._on_primary_clicked(idx))
+        row = QHBoxLayout(label)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        # The label's own size hint keeps deciding its height.
+        row.setSizeConstraint(QLayout.SetNoConstraint)
+        row.addStretch(1)
+        row.addWidget(toggle, 0, Qt.AlignRight | Qt.AlignVCenter)
+        return toggle
 
     @staticmethod
     def _make_nav_button(text, accessible_name):
@@ -641,6 +741,7 @@ class FlexLuxApp(QWidget):
     def _refresh_monitors(self, reason):
         log.info("%s, refreshing monitors", reason)
         self._save_settings()
+        values_before = {self._monitor_key(i): s.value() for i, s in enumerate(self.sliders)}
 
         for overlay in self.overlays:
             overlay.close()
@@ -662,7 +763,7 @@ class FlexLuxApp(QWidget):
         self._build_sliders(layout)
 
         self.adjust_window_size()
-        self._restore_settings()
+        self._restore_settings(values_before)
 
         self._poll_timer.stop()
         if any(self._hw_capable):
@@ -1028,7 +1129,7 @@ class FlexLuxApp(QWidget):
         self._save_timer.start()
 
     def _apply_warmth(self):
-        if not self._gamma.set_warmth(warmth_rgb(self._warmth_strength)):
+        if not self._gamma.set_warmth(warmth_rgb(self._warmth_strength), self._warmth_targets()):
             self._offer_gamma_unlock()
 
     def _set_scheduled_warmth(self, strength):
@@ -1194,11 +1295,168 @@ class FlexLuxApp(QWidget):
         self._save_timer.start()
         self._schedule_step()
 
+    def _primary_matches(self):
+        """Indexes of connected monitors with the primary's identity."""
+        if self.link_checkbox is None or self._primary_id is None:
+            return []
+        return [i for i, identity in enumerate(self._identities) if identity == self._primary_id]
+
+    def _primary_index(self):
+        """Index of the chosen primary monitor, or None when none is chosen,
+        it is not connected, or another connected monitor shares its
+        identity so FlexLux cannot tell which one it is."""
+        matches = self._primary_matches()
+        if len(matches) != 1:
+            return None
+        return matches[0]
+
+    def _schedule_limited_to(self):
+        """Index of the one monitor the schedule and Warmth drive, or None
+        when they drive every monitor: monitors linked, or no primary."""
+        if self.link_checkbox is None or self.link_checkbox.isChecked():
+            return None
+        return self._primary_index()
+
+    def _scheduled_indices(self):
+        primary = self._schedule_limited_to()
+        if primary is None:
+            return list(range(len(self.monitor_names)))
+        return [primary]
+
+    def _keys_in_schedule(self):
+        return {self._monitor_key(i) for i in self._scheduled_indices()}
+
+    def _warmth_targets(self):
+        """Gamma keys that Warmth tints."""
+        primary = self._schedule_limited_to()
+        if primary is None:
+            return self._gamma.keys()
+        key = self._warmth_keys[primary]
+        if key is None:
+            # Without a known output for the primary, its warmth cannot be
+            # kept off the other displays, so every display is tinted (the
+            # primary's tooltip says so).
+            return self._gamma.keys()
+        if key not in self._gamma.keys():
+            # The primary's output is known but its gamma is unavailable
+            # (logged at detection): tint nothing rather than the others.
+            return []
+        return [key]
+
+    def _on_primary_clicked(self, monitor_idx):
+        name = self.monitor_names[monitor_idx]
+        if monitor_idx == self._primary_index():
+            # Clicking the primary again clears the choice.
+            self._primary_id = None
+            self._primary_label = None
+            log.info("Primary monitor cleared")
+        elif self._identity_is_unique(monitor_idx):
+            self._primary_id = self._identities[monitor_idx]
+            self._primary_label = name
+            log.info("Primary monitor set to %s (%s)", name, self._primary_id)
+        else:
+            log.info("%s cannot be primary: it reports no serial number of its own", name)
+            self._update_primary_toggles()
+            return
+        self._save_timer.start()
+        self._on_schedule_scope_changed()
+
+    def _on_schedule_scope_changed(self):
+        """Hand monitors to or from the schedule after Link Monitors or the
+        primary changes, and move warmth to the displays it now targets."""
+        before = self._scheduled_keys
+        self._scheduled_keys = self._keys_in_schedule()
+        self._update_primary_toggles()
+        self._hand_over(before, {self._monitor_key(i) for i in range(len(self.monitor_names))})
+        if self.warmth_slider is not None:
+            self._apply_warmth()
+        self._save_timer.start()
+        # After the current event, so a brightness change being handled (a
+        # poll that unlinked the monitors) is recorded first.
+        QTimer.singleShot(0, self._schedule_step)
+
+    def _hand_over(self, scheduled_before, connected_before):
+        """Given the monitor keys scheduled and connected before: a monitor
+        that leaves the schedule stays where it is and is the user's again;
+        one that joins (and was connected before, so the user may have set it
+        by hand) is taken as the user left it."""
+        for i in range(len(self.monitor_names)):
+            key = self._monitor_key(i)
+            if key in scheduled_before and key not in self._scheduled_keys:
+                self._held_darkening.pop(self.monitor_names[i], None)
+            elif (self._schedule_enabled and key in self._scheduled_keys
+                  and key not in scheduled_before and key in connected_before):
+                self._adopt_into_schedule(i)
+
+    def _adopt_into_schedule(self, monitor_idx):
+        """A brightness at or above the natural floor becomes the monitor's
+        daytime brightness, and darker is held as during the day."""
+        name = self.monitor_names[monitor_idx]
+        value = self.sliders[monitor_idx].value()
+        log.info("%s joins the schedule at %d", name, value)
+        self._held_darkening.pop(name, None)
+        if value >= 100:
+            self._day_brightness[name] = value
+        elif self._schedule_phase()[0] == DAY:
+            self._held_darkening[name] = value
+            self._held_until = next_time_of_day(self._now_datetime(), self._schedule.day_start)
+
+    def _primary_state_text(self, primary, linked):
+        matches = self._primary_matches()
+        if self._primary_id is None:
+            return "No primary monitor is chosen, so the schedule and Warmth apply to every monitor."
+        if self._primary_label is None:
+            missing = "The primary monitor"
+        else:
+            missing = f"The primary monitor, {self._primary_label},"
+        if len(matches) > 1:
+            return (f"{missing} cannot be told apart from another connected monitor of the same model, "
+                    f"so no monitor is primary and the schedule and Warmth apply to every monitor.")
+        if primary is None:
+            return f"{missing} is not connected, so the schedule and Warmth apply to every monitor."
+        if linked:
+            return (f"{self.monitor_names[primary]} is primary. While monitors are linked, the schedule "
+                    f"and Warmth apply to every monitor; unlinked, only to the primary.")
+        return (f"{self.monitor_names[primary]} is primary: the schedule and Warmth apply only to it, "
+                f"and the other monitors stay where you set them.")
+
+    def _update_primary_toggles(self):
+        if not self.primary_toggles:
+            return
+        primary = self._primary_index()
+        linked = self.link_checkbox.isChecked()
+        state = self._primary_state_text(primary, linked)
+        for i, toggle in enumerate(self.primary_toggles):
+            toggle.setChecked(i == primary)
+            toggle.set_muted(linked or not self._identity_is_unique(i))
+            if i == primary:
+                action = "Click to clear."
+            elif self._identity_is_unique(i):
+                action = "Click to make it primary."
+            elif self._identities[i] is None:
+                action = ("It cannot be primary: it reports no serial number, so FlexLux could not tell it "
+                          "apart from an identical monitor.")
+            else:
+                action = ("It cannot be primary: FlexLux cannot tell it apart from another "
+                          "connected monitor of the same model.")
+            tip = f"{self.monitor_names[i]}\n\n{state} {action}"
+            if self._gamma is not None:
+                key = self._warmth_keys[i]
+                if key is None:
+                    tip += (" FlexLux cannot tell which display this monitor is, so as primary its Warmth "
+                            "still tints every display.")
+                elif key not in self._gamma.keys():
+                    tip += " Its color cannot be adjusted, so as primary it gets no Warmth."
+            toggle.setToolTip(tip)
+
     def _on_manual_brightness(self, monitor_idx):
         """During the day a brightness change sets that monitor's daytime
         brightness, or holds its darkening until the next day starts; at any
-        other time it pauses the schedule."""
+        other time it pauses the schedule. Monitors the schedule does not
+        drive are left out."""
         if not self._schedule_enabled or self._schedule_paused:
+            return
+        if monitor_idx not in self._scheduled_indices():
             return
         if self._schedule_phase()[0] != DAY:
             self._pause_schedule()
@@ -1267,7 +1525,8 @@ class FlexLuxApp(QWidget):
                 if strength != self._warmth_strength:
                     self._set_scheduled_warmth(strength)
                 settled = settled and strength == target
-            for i, name in enumerate(self.monitor_names):
+            for i in self._scheduled_indices():
+                name = self.monitor_names[i]
                 day = self._day_brightness[name]
                 if self._morning_brighten and phase == WAKE_UP:
                     day = min(100 + self._morning_brightness, 200 if self._hw_capable[i] else 100)
@@ -1383,12 +1642,19 @@ class FlexLuxApp(QWidget):
         self._morning_brightness = self._SCHEDULE_DEFAULT_MORNING_BRIGHTNESS
         self._day_brightness = {}
         self._held_darkening = {}
+        self._primary_id = None
+        self._primary_label = None
         for i, slider in enumerate(self.sliders):
             slider.setValue(100)
-        if self.link_checkbox:
-            self.link_checkbox.setChecked(True)
+        # Warmth goes off before the scope widens, so no display is tinted on
+        # the way; the scope is then updated once.
         if self.warmth_slider is not None:
             self._set_warmth_controls(False, self._WARMTH_DEFAULT_LEVEL)
+        if self.link_checkbox:
+            self.link_checkbox.blockSignals(True)
+            self.link_checkbox.setChecked(True)
+            self.link_checkbox.blockSignals(False)
+        self._on_schedule_scope_changed()
         self._sync_schedule_widgets()
         self._pages.setCurrentIndex(0)
         self.adjust_window_size()

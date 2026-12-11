@@ -67,6 +67,33 @@ if platform.system() == "Windows":
                     "a monitor sharing an output with a closed laptop panel may be missed")
 
 
+_EDID_HEADER = bytes.fromhex("00ffffffffffff00")
+_EDID_SERIAL_DESCRIPTOR = 0xFF
+
+
+def edid_identity(edid_hex):
+    """Identity from an EDID hex string: vendor and product (bytes 8-11),
+    the numeric serial (bytes 12-15) and the serial number descriptor text.
+    None when the EDID is unreadable or both serials are empty."""
+    if not isinstance(edid_hex, str):
+        return None
+    try:
+        edid = bytes.fromhex(edid_hex)
+    except ValueError:
+        return None
+    if len(edid) < 128 or edid[:8] != _EDID_HEADER:
+        return None
+    numeric = int.from_bytes(edid[12:16], "little")
+    text = ""
+    for offset in range(54, 126, 18):
+        block = edid[offset:offset + 18]
+        if block[:3] == b"\0\0\0" and block[3] == _EDID_SERIAL_DESCRIPTOR:
+            text = block[5:18].split(b"\n")[0].decode("ascii", "replace").strip()
+    if numeric == 0 and not text:
+        return None
+    return f"edid:{edid[8:12].hex()}:{numeric:x}:{text}"
+
+
 class _BrightnessWorker:
     """Runs sbc brightness reads and writes on one background thread.
 
@@ -264,6 +291,21 @@ class SbcBrightnessBackend:
     def gamma_dimming_key(self, display_name):
         # Artificial dimming is always done with overlays on Windows/Linux.
         return None
+
+    def warmth_output_key(self, display_name):
+        # sbc reports no display device or CRTC for a monitor, so its gamma
+        # output cannot be identified; guessing by list order could tint the
+        # wrong screen.
+        return None
+
+    def monitor_identity(self, display_name):
+        """Vendor, product and serial number from the monitor's EDID, or None
+        when it has no serial number, since identical monitors would then
+        share it."""
+        display = self._displays.get(display_name)
+        if display is None:
+            return None
+        return edid_identity(display.edid)
 
     def set_brightness(self, value, display=None) -> None:
         """Queue a brightness write. Writes are async and coalesced."""

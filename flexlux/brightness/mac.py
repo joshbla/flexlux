@@ -363,6 +363,27 @@ class MacBrightnessBackend:
             return None
         return d['id']
 
+    def warmth_output_key(self, display_name):
+        """CGDirectDisplayID of the display, the key MacGammaController uses."""
+        d = self._find_display(display_name)
+        if d is None:
+            return None
+        return d['id']
+
+    def monitor_identity(self, display_name):
+        """EDID vendor, model and serial from CoreGraphics. Unlike the name,
+        it does not depend on enumeration order or mirroring. None without a
+        serial number (CoreGraphics reports 0), since identical monitors would
+        then share it."""
+        d = self._find_display(display_name)
+        if d is None:
+            return None
+        serial = self._cg.CGDisplaySerialNumber(d['id'])
+        if serial == 0:
+            return None
+        return "cg:{:x}:{:x}:{:x}".format(self._cg.CGDisplayVendorNumber(d['id']),
+                                          self._cg.CGDisplayModelNumber(d['id']), serial)
+
     def has_hardware_control(self, display_name):
         d = self._find_display(display_name)
         if d is None:

@@ -1,4 +1,4 @@
-"""Per-display gamma control: color warmth for every display, plus dimming
+"""Per-display gamma control: color warmth for chosen displays, plus dimming
 for displays that an overlay window cannot target on its own.
 
 Each platform controller reads and writes one output's gamma ramps; the
@@ -67,7 +67,7 @@ class GammaController:
 
     Ramps are three lists (r, g, b) of floats in 0.0-1.0. Each output's
     original ramp is captured once; every write is that ramp scaled by the
-    output's dimming level and the global warmth multipliers.
+    output's dimming level and warmth multipliers.
     """
 
     _SEARCH_STEPS = 7
@@ -75,7 +75,7 @@ class GammaController:
     def __init__(self):
         self._base = {}
         self._dim = {}
-        self._warmth = _NEUTRAL_RGB
+        self._warmth = {}
         self._written = {}
         for key in self._list_outputs():
             ramps = self._read(key)
@@ -84,6 +84,7 @@ class GammaController:
                 continue
             self._base[key] = self._neutralize_if_tinted(key, ramps)
             self._dim[key] = 1.0
+            self._warmth[key] = _NEUTRAL_RGB
 
     def _list_outputs(self):
         raise NotImplementedError
@@ -114,13 +115,19 @@ class GammaController:
     def keys(self):
         return list(self._base)
 
-    def set_warmth(self, rgb):
-        """Apply warmth multipliers to every display.
+    def set_warmth(self, rgb, keys):
+        """Apply warmth multipliers to the displays in keys and return every
+        other display to neutral, so a display dropped from keys never stays
+        tinted.
 
         Returns False when the OS refused the full adjustment on any display
         and a weaker one was applied instead (Windows' default gamma limit).
         """
-        self._warmth = tuple(rgb)
+        keys = set(keys)
+        for key in keys - set(self._base):
+            log.warning("Warmth unavailable for display %s", key)
+        for key in self._base:
+            self._warmth[key] = tuple(rgb) if key in keys else _NEUTRAL_RGB
         results = [self._apply(key) for key in self._base]
         return all(results)
 
@@ -136,7 +143,7 @@ class GammaController:
         return [[v * s for v in channel] for channel, s in zip(self._base[key], scale)]
 
     def _apply(self, key):
-        scale = tuple(self._dim[key] * w for w in self._warmth)
+        scale = tuple(self._dim[key] * w for w in self._warmth[key])
         if self._written.get(key) == scale:
             return True
         if scale == _NEUTRAL_RGB and key not in self._written:
