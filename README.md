@@ -123,9 +123,12 @@ With more than one monitor, each monitor's name has a **Primary** marker at the 
 
 - **Linked**, or **no primary chosen**: Warmth and the daily schedule apply to every monitor.
 - **Unlinked with a primary**: Warmth and the daily schedule apply only to the primary. The other monitors stay wherever you set them, and changing them never pauses the schedule. When a monitor stops being scheduled (unlinking, choosing another primary, or the primary being unplugged), its warmth is cleared and its brightness is left as it is; a monitor that joins takes its current brightness as its daytime brightness.
-- **Primary not connected**: treated as no primary chosen (the marker's tooltip names the missing monitor). The choice is kept and applies again when that monitor is reconnected.
 
-The primary is remembered by the monitor's own identity (its EDID vendor, model and serial number), not by its name or position, so it survives renaming, mirroring and other monitors being plugged or unplugged, including while FlexLux is closed. A monitor that reports no serial number cannot be chosen, since an identical monitor would look the same; its marker is faded and its tooltip says why.
+FlexLux remembers a separate primary for each set of displays on this computer. For example, you can choose your desk monitor when it's connected to your laptop, the laptop screen when a TV is connected, and a third choice when all three are connected. Clearing a choice affects only that setup. Reconnecting the same displays in any order restores their choice, even after restarting FlexLux. A new setup starts without a primary.
+
+When upgrading from a version that saved just one primary, FlexLux keeps it for the last saved setup if that setup included it. Otherwise, the choice goes to the first multi-display setup where that monitor can be identified.
+
+FlexLux identifies monitors by vendor, model and serial number, so renaming or mirroring a monitor with a unique ID doesn't change its identity. A monitor without a unique serial can't be chosen as primary. Its name helps identify the setup, so two such displays with the same name may look like the same setup.
 
 Limitations:
 

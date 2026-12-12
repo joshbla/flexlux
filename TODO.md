@@ -15,7 +15,7 @@
 - Verify hardware brightness detection on Linux: the startup probe offers the right half only for monitors that answer, and detection reruns after a screen change. Checked on Windows (automated tests plus the running build).
 - Verify background brightness I/O on real Windows hardware: dragging the slider and leaving the panel open should stay smooth, including with a monitor whose DDC/CI is blocked (KVM/hub). Simulated slow-monitor checks passed on macOS; not yet run on Windows or Linux.
 
-- Verify the primary monitor choice on real displays: the marker fits beside each name, and with monitors unlinked the evening schedule warms and dims only the chosen monitor (macOS: built-in plus external). On Windows/Linux, check that monitors report an EDID serial so they can be chosen. Checked only with faked monitors offscreen.
+- Verify the primary monitor per connected display set on real hardware: alternate two multi-display setups, check the markers and confirm the unlinked evening schedule warms and dims only each setup's primary (macOS: built-in plus external). On Windows/Linux, check that monitors report an EDID serial so they can be chosen.
 
 ## Bugs
 
@@ -24,6 +24,9 @@
 - macOS: the brightness-key interceptor logs to `flexlux.brightness.mac_keys` instead of the `FlexLux` logger, so its start/failure messages never reach `FlexLux.log`.
 
 ## Investigate
+
+- Make offscreen panel checks reusable: stub native overlays, gamma, brightness and settings, isolate logs, and set realistic screen widths. Cover monitor replacement, missing or duplicate IDs, renamed displays, offline reconnects and the actual overlay targeted after reordering.
+- Evaluate moving brightness and daytime values from display names to stable identities so same-name screens and enumeration changes don't transfer settings between monitors.
 
 - Decide whether FlexLux should control the LG 27GN950's rear lighting over its USB connection, using the protocol OpenRGB already decoded. See [docs/lg-27gn950-usb.md](docs/lg-27gn950-usb.md).
 - macOS: verify the unreliable-read handling on the LG 27GN950 through the HDMI KVM (laptop HDMI port or a replacement hub): FlexLux should offer hardware brightness and set it, without the slider jumping. Logic checked only against a monitor whose DDC/CI is fully blocked.

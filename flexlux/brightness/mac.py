@@ -238,7 +238,8 @@ class MacBrightnessBackend:
             log.info("DDC/CI available for %s (m1ddc #%d) but readings are unreliable %s; "
                      "brightness is set but not read back", display['name'], display['m1ddc_idx'], readings)
 
-    def _detect_displays(self):
+    def _online_displays(self):
+        """Include mirrored outputs and swaps that leave Qt's screens unchanged."""
         max_displays = 16
         display_ids = (ctypes.c_uint32 * max_displays)()
         display_count = ctypes.c_uint32()
@@ -246,24 +247,36 @@ class MacBrightnessBackend:
         result = self._cg.CGGetOnlineDisplayList(
             max_displays, display_ids, ctypes.byref(display_count))
         if result != 0:
+            return None
+        return [(d, self._cg.CGDisplayMirrorsDisplay(d), self._cg.CGDisplayVendorNumber(d),
+                 self._cg.CGDisplayModelNumber(d), self._cg.CGDisplaySerialNumber(d))
+                for d in display_ids[:display_count.value]]
+
+    def monitors_changed(self):
+        current = self._online_displays()
+        return current is not None and set(current) != self._detected
+
+    def _detect_displays(self):
+        outputs = self._online_displays()
+        if outputs is None:
+            self._detected = set()
             return
+        self._detected = set(outputs)
 
         # Displays in a mirror set show the same framebuffer, so one overlay
         # window darkens all of them. Each display still has its own gamma
         # table, which the app uses to dim them independently.
         mirrored_ids = set()
-        for i in range(display_count.value):
-            source = self._cg.CGDisplayMirrorsDisplay(display_ids[i])
+        for display_id, source, *_ in outputs:
             if source != 0:
-                mirrored_ids.add(display_ids[i])
+                mirrored_ids.add(display_id)
                 mirrored_ids.add(source)
 
         external_idx = 1
         probe_targets = []
-        for i in range(display_count.value):
-            display_id = display_ids[i]
+        for display_id, source, vendor, model, serial in outputs:
             is_builtin = bool(self._cg.CGDisplayIsBuiltin(display_id))
-            is_mirror = self._cg.CGDisplayMirrorsDisplay(display_id) != 0
+            is_mirror = source != 0
             if is_builtin:
                 name = "Built-in Display"
                 method = 'displayservices' if self._ds is not None else None
@@ -285,6 +298,7 @@ class MacBrightnessBackend:
                 name += " (mirrored)"
             display = {
                 'id': display_id,
+                'identity': f'cg:{vendor:x}:{model:x}:{serial:x}' if serial else None,
                 'name': name,
                 'builtin': is_builtin,
                 'method': method,
@@ -378,11 +392,7 @@ class MacBrightnessBackend:
         d = self._find_display(display_name)
         if d is None:
             return None
-        serial = self._cg.CGDisplaySerialNumber(d['id'])
-        if serial == 0:
-            return None
-        return "cg:{:x}:{:x}:{:x}".format(self._cg.CGDisplayVendorNumber(d['id']),
-                                          self._cg.CGDisplayModelNumber(d['id']), serial)
+        return d['identity']
 
     def has_hardware_control(self, display_name):
         d = self._find_display(display_name)

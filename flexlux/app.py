@@ -13,6 +13,7 @@ from flexlux.gamma import get_gamma_controller, warmth_rgb, warmth_kelvin
 from flexlux.mac_typing import PanelTyping
 from flexlux.overlay import OverlayWindow
 from flexlux.platform_ui import get_ui_config
+from flexlux.primary import migrate_primary, setup_key
 from flexlux.schedule import (DailySchedule, DAY, WIND_DOWN, NIGHT, WAKE_UP, scheduled_warmth,
                               scheduled_brightness, step_toward, next_time_of_day, dimming_progress)
 from flexlux.utils import resource_path
@@ -108,11 +109,8 @@ class FlexLuxApp(QWidget):
         self._morning_brighten = False
         self._morning_brightness = self._SCHEDULE_DEFAULT_MORNING_BRIGHTNESS
         self._day_brightness = {}
-        # Identity (see monitor_identity) and name of the monitor chosen as
-        # primary, or None when none is chosen. It may not be connected; see
-        # _primary_index.
+        # Choice for the current display set only.
         self._primary_id = None
-        self._primary_label = None
         self._scheduled_keys = set()
         # True while FlexLux itself moves the controls, so the change is not
         # mistaken for the user's.
@@ -290,12 +288,13 @@ class FlexLuxApp(QWidget):
         even if its name now belongs to a monitor that was unplugged."""
         # Needed before warmth is applied below, since it decides which
         # displays the warmth reaches.
-        self._primary_id = None
-        self._primary_label = None
-        if self.settings.contains("primary_monitor"):
-            self._primary_id = self.settings.value("primary_monitor", type=str)
-            if self.settings.contains("primary_monitor_name"):
-                self._primary_label = self.settings.value("primary_monitor_name", type=str)
+        connected = [self._monitor_key(i) for i in range(len(self.monitor_names))]
+        migrate_primary(self.settings, connected)
+        self._primary_key = setup_key(connected)
+        self._primary_id = self.settings.value(self._primary_key)
+        primary = self._primary_index()
+        if primary is not None:
+            log.info("Restored primary monitor for this setup: %s", self.monitor_names[primary])
         # The monitors connected and driven by the schedule when settings were
         # last saved, so monitors that changed hands since (unplugged or
         # plugged in while FlexLux ran or was closed) get the same handover as
@@ -399,17 +398,6 @@ class FlexLuxApp(QWidget):
             self.settings.setValue(f"brightness/{name}", self.sliders[i].value())
         if self.link_checkbox:
             self.settings.setValue("link_monitors", self.link_checkbox.isChecked())
-        # Kept while the primary is disconnected, so it applies again when it
-        # comes back. The name is only for showing.
-        if self._primary_id is None:
-            self.settings.remove("primary_monitor")
-            self.settings.remove("primary_monitor_name")
-        else:
-            self.settings.setValue("primary_monitor", self._primary_id)
-            if self._primary_label is None:
-                self.settings.remove("primary_monitor_name")
-            else:
-                self.settings.setValue("primary_monitor_name", self._primary_label)
         self.settings.setValue("schedule/connected",
                                sorted(self._monitor_key(i) for i in range(len(self.monitor_names))))
         self.settings.setValue("schedule/driven", sorted(self._scheduled_keys))
@@ -694,14 +682,16 @@ class FlexLuxApp(QWidget):
 
     @staticmethod
     def _screen_signature():
-        return tuple((s.name(), s.geometry().getRect()) for s in QApplication.screens())
+        return tuple((s.name(), s.model(), s.serialNumber(), s.geometry().getRect()) for s in QApplication.screens())
 
     def _on_screens_changed(self):
         self._redetect_attempts = 0
         self._refresh_timer.start()
 
     def _check_screens(self):
-        if self._screens != self._screen_signature() and not self._refresh_timer.isActive():
+        if self._refresh_timer.isActive():
+            return
+        if self._screens != self._screen_signature() or (self._backend and self._backend.monitors_changed()):
             self._on_screens_changed()
 
     def _schedule_redetect_retry(self):
@@ -1295,20 +1285,11 @@ class FlexLuxApp(QWidget):
         self._save_timer.start()
         self._schedule_step()
 
-    def _primary_matches(self):
-        """Indexes of connected monitors with the primary's identity."""
-        if self.link_checkbox is None or self._primary_id is None:
-            return []
-        return [i for i, identity in enumerate(self._identities) if identity == self._primary_id]
-
     def _primary_index(self):
-        """Index of the chosen primary monitor, or None when none is chosen,
-        it is not connected, or another connected monitor shares its
-        identity so FlexLux cannot tell which one it is."""
-        matches = self._primary_matches()
-        if len(matches) != 1:
+        """Only a uniquely identifiable monitor can be primary."""
+        if self.link_checkbox is None or self._primary_id is None or self._identities.count(self._primary_id) != 1:
             return None
-        return matches[0]
+        return self._identities.index(self._primary_id)
 
     def _schedule_limited_to(self):
         """Index of the one monitor the schedule and Warmth drive, or None
@@ -1348,17 +1329,19 @@ class FlexLuxApp(QWidget):
         if monitor_idx == self._primary_index():
             # Clicking the primary again clears the choice.
             self._primary_id = None
-            self._primary_label = None
+            self.settings.remove(self._primary_key)
             log.info("Primary monitor cleared")
         elif self._identity_is_unique(monitor_idx):
             self._primary_id = self._identities[monitor_idx]
-            self._primary_label = name
+            self.settings.setValue(self._primary_key, self._primary_id)
             log.info("Primary monitor set to %s (%s)", name, self._primary_id)
         else:
-            log.info("%s cannot be primary: it reports no serial number of its own", name)
+            log.info("%s cannot be primary: no unique identity", name)
             self._update_primary_toggles()
             return
-        self._save_timer.start()
+        # Commit the choice before a quick quit or unplug. Automatic saves
+        # during detection must never change any setup's choice.
+        self.settings.sync()
         self._on_schedule_scope_changed()
 
     def _on_schedule_scope_changed(self):
@@ -1402,18 +1385,8 @@ class FlexLuxApp(QWidget):
             self._held_until = next_time_of_day(self._now_datetime(), self._schedule.day_start)
 
     def _primary_state_text(self, primary, linked):
-        matches = self._primary_matches()
-        if self._primary_id is None:
-            return "No primary monitor is chosen, so the schedule and Warmth apply to every monitor."
-        if self._primary_label is None:
-            missing = "The primary monitor"
-        else:
-            missing = f"The primary monitor, {self._primary_label},"
-        if len(matches) > 1:
-            return (f"{missing} cannot be told apart from another connected monitor of the same model, "
-                    f"so no monitor is primary and the schedule and Warmth apply to every monitor.")
         if primary is None:
-            return f"{missing} is not connected, so the schedule and Warmth apply to every monitor."
+            return "No primary is chosen for this setup. The schedule and Warmth apply to every monitor."
         if linked:
             return (f"{self.monitor_names[primary]} is primary. While monitors are linked, the schedule "
                     f"and Warmth apply to every monitor; unlinked, only to the primary.")
@@ -1430,9 +1403,9 @@ class FlexLuxApp(QWidget):
             toggle.setChecked(i == primary)
             toggle.set_muted(linked or not self._identity_is_unique(i))
             if i == primary:
-                action = "Click to clear."
+                action = "Click to clear it for this setup."
             elif self._identity_is_unique(i):
-                action = "Click to make it primary."
+                action = "Click to make it primary for this setup."
             elif self._identities[i] is None:
                 action = ("It cannot be primary: it reports no serial number, so FlexLux could not tell it "
                           "apart from an identical monitor.")
@@ -1643,7 +1616,6 @@ class FlexLuxApp(QWidget):
         self._day_brightness = {}
         self._held_darkening = {}
         self._primary_id = None
-        self._primary_label = None
         for i, slider in enumerate(self.sliders):
             slider.setValue(100)
         # Warmth goes off before the scope widens, so no display is tinted on

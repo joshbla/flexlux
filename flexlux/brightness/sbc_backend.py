@@ -279,6 +279,10 @@ class SbcBrightnessBackend:
         # caught by the caller.
         return display_name in self._responsive
 
+    def monitors_changed(self) -> bool:
+        # Rely on Qt here: enumerating via sbc can block the UI on DDC/CI.
+        return False
+
     def hardware_probe_failed(self, display_name) -> bool:
         return display_name in self._displays and display_name not in self._responsive
 
