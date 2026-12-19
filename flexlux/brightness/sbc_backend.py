@@ -296,6 +296,9 @@ class SbcBrightnessBackend:
         # Artificial dimming is always done with overlays on Windows/Linux.
         return None
 
+    def allows_black_dimming(self, display_name):
+        return False
+
     def warmth_output_key(self, display_name):
         # sbc reports no display device or CRTC for a monitor, so its gamma
         # output cannot be identified; guessing by list order could tint the

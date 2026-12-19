@@ -16,6 +16,10 @@ class MacGammaController(GammaController):
     their ColorSync settings even if FlexLux crashes.
     """
 
+    # CoreGraphics accepts full [0.0, 1.0] transfer tables; a non-zero CGError
+    # is a write failure rather than a Windows-style partial range limit.
+    _SEARCH_STEPS = 0
+
     def __init__(self):
         cg = ctypes.cdll.LoadLibrary(
             '/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')

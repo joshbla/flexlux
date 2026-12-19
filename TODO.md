@@ -2,7 +2,9 @@
 
 ## Verification
 
-- Verify the daily schedule on macOS: warmth and dimming follow the schedule, Resume works, and the built-in display dims its backlight before the overlay. Checked only on Windows (automated tests plus the running build).
+- Verify macOS software dimming on displays where CoreGraphics silently ignores gamma changes (for example, some HDR configurations). The overlay handles reported failures; a successful write that has no visible effect needs hardware verification.
+
+- Verify the daily schedule on macOS: warmth and dimming follow the schedule, Resume works, and the built-in display dims its backlight before software dimming starts. Checked on Windows and in a simulated macOS schedule.
 - Verify on macOS that the schedule page's time fields take typing in the installed app, and that closing the panel from the tray icon gives the keyboard back to the app that was in front. Checked only in a scripted test window with synthetic clicks and keys.
 - macOS: evening auto-brightness changes the built-in display's backlight, which the brightness poll treats as a manual change and so silently pauses the daily schedule. Distinguish OS-driven changes from the user's (for example, only pause on brightness keys or panel input) so auto-brightness does not pause it.
 

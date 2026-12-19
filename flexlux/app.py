@@ -200,11 +200,13 @@ class FlexLuxApp(QWidget):
         if self._backend and self.monitor_names:
             self._hw_capable = [self._backend.has_hardware_control(n) for n in self.monitor_names]
             self._gamma_keys = [self._gamma_key_for(n) for n in self.monitor_names]
+            self._gamma_allow_black = [self._backend.allows_black_dimming(n) for n in self.monitor_names]
             self._warmth_keys = [self._warmth_key_for(n) for n in self.monitor_names]
             self._identities = [self._backend.monitor_identity(n) for n in self.monitor_names]
         else:
             self._hw_capable = []
             self._gamma_keys = []
+            self._gamma_allow_black = []
             self._warmth_keys = []
             self._identities = []
 
@@ -212,6 +214,7 @@ class FlexLuxApp(QWidget):
             self.monitor_names = ["Display"]
             self._hw_capable = [False]
             self._gamma_keys = [None]
+            self._gamma_allow_black = [False]
             self._warmth_keys = [None]
             self._identities = [None]
 
@@ -247,40 +250,49 @@ class FlexLuxApp(QWidget):
         if key is None:
             return None
         if self._gamma is None or key not in self._gamma.keys():
-            log.warning("%s needs gamma dimming but gamma control is unavailable; "
-                        "it will share the overlay", name)
+            log.warning("Gamma dimming unavailable for %s; falling back to overlay", name)
             return None
         return key
 
     def _create_overlays(self):
+        self.overlays = []
+        self._screen_to_overlay = {}
+        self._overlay_for_monitor = [None] * len(self.monitor_names)
+        if self._ui.hide_transparent_overlay:
+            return
+        for mon_idx in range(len(self.monitor_names)):
+            if self._gamma_keys[mon_idx] is None:
+                self._ensure_overlay_for_monitor(mon_idx)
+
+    def _ensure_overlay_for_monitor(self, monitor_idx):
+        """Return the overlay index for monitor_idx, creating the overlay if needed."""
+        existing = self._overlay_for_monitor[monitor_idx]
+        if existing is not None:
+            return existing
         desktop = QApplication.desktop()
         screen_count = desktop.screenCount()
-        self._overlay_for_monitor = []
-
         if len(self.monitor_names) > 1 and screen_count > 1:
-            screen_to_overlay = {}
-            self.overlays = []
-            for mon_idx, name in enumerate(self.monitor_names):
-                if self._gamma_keys[mon_idx] is not None:
-                    self._overlay_for_monitor.append(None)
-                    continue
-                qt_screen = mon_idx
-                if self._backend:
-                    bounds = self._backend.get_display_bounds(name)
-                    if bounds:
-                        for s in range(screen_count):
-                            geo = desktop.screenGeometry(s)
-                            if bounds[0] == geo.x() and bounds[1] == geo.y():
-                                qt_screen = s
-                                break
-                qt_screen = min(qt_screen, screen_count - 1)
-                if qt_screen not in screen_to_overlay:
-                    screen_to_overlay[qt_screen] = len(self.overlays)
-                    self.overlays.append(OverlayWindow(desktop.screenGeometry(qt_screen)))
-                self._overlay_for_monitor.append(screen_to_overlay[qt_screen])
+            qt_screen = monitor_idx
+            if self._backend:
+                bounds = self._backend.get_display_bounds(self.monitor_names[monitor_idx])
+                if bounds:
+                    for s in range(screen_count):
+                        geo = desktop.screenGeometry(s)
+                        if bounds[0] == geo.x() and bounds[1] == geo.y():
+                            qt_screen = s
+                            break
+            qt_screen = min(qt_screen, screen_count - 1)
+            screen_key = qt_screen
+            geometry = desktop.screenGeometry(qt_screen)
         else:
-            self.overlays = [OverlayWindow()]
-            self._overlay_for_monitor = [0 if k is None else None for k in self._gamma_keys]
+            screen_key = None
+            geometry = None
+        if screen_key not in self._screen_to_overlay:
+            self._screen_to_overlay[screen_key] = len(self.overlays)
+            self.overlays.append(OverlayWindow(geometry))
+        ov_idx = self._screen_to_overlay[screen_key]
+        self._overlay_for_monitor[monitor_idx] = ov_idx
+        return ov_idx
 
     def _restore_settings(self, values_before=None):
         """values_before: monitor key -> slider value from before the
@@ -1030,14 +1042,16 @@ class FlexLuxApp(QWidget):
                     s.setValue(clamped)
             self._syncing = False
 
-    @staticmethod
-    def _overlay_alpha_for_value(value):
+    _MAX_ARTIFICIAL_DARKNESS = 0.9
+    _MIN_ORDINARY_GAMMA = 0.1
+
+    @classmethod
+    def _overlay_alpha_for_value(cls, value):
         """Compute overlay alpha (0-229) for a slider value."""
         if value >= 100:
             return 0
-        darkness_percent = (100 - value) / 100
-        max_darkness = 0.9
-        return int(darkness_percent * max_darkness * 255)
+        darkness_percent = (100 - max(0, value)) / 100
+        return int(darkness_percent * cls._MAX_ARTIFICIAL_DARKNESS * 255)
 
     def _recalc_overlay(self, overlay_idx):
         """Set an overlay's transparency to the darkest value across all monitors sharing it."""
@@ -1047,26 +1061,61 @@ class FlexLuxApp(QWidget):
                 max_alpha = max(max_alpha, self._overlay_alpha_for_value(self.sliders[i].value()))
         self.overlays[overlay_idx].setTransparency(max_alpha)
 
-    @staticmethod
-    def _gamma_level_for_value(value):
+    @classmethod
+    def _gamma_level_for_value(cls, value, allow_black=False):
         """Compute gamma output level (0.0-1.0) for a slider value.
 
-        Unlike the overlay, gamma reaches full black at 0: a gamma-dimmed
-        display is mirrored, so the panel stays visible on the other display.
+        Ordinary displays keep the same safe floor and linear curve as the
+        overlay (1.0 at 100 down to 0.1 at 0) so the screen stays readable.
+        Mirrored displays (allow_black=True) reach full black at 0 because
+        another display in the mirror set keeps the panel visible.
         """
         if value >= 100:
             return 1.0
-        return value / 100
+        clamped = max(0, value)
+        if allow_black:
+            return clamped / 100
+        return cls._MIN_ORDINARY_GAMMA + (1.0 - cls._MIN_ORDINARY_GAMMA) * (clamped / 100)
+
+    def _fallback_monitor_to_overlay(self, monitor_idx):
+        key = self._gamma_keys[monitor_idx]
+        if key is None:
+            return
+        if not self._gamma.clear_dimming(key):
+            log.warning("Waiting for gamma reset on %s before using overlay", self.monitor_names[monitor_idx])
+            return
+        log.warning("Gamma dimming rejected for %s; falling back to overlay",
+                    self.monitor_names[monitor_idx])
+        self._gamma_keys[monitor_idx] = None
+        self._apply_artificial_dimming(monitor_idx)
+
+    def _fallback_rejected_gamma_dimming(self):
+        if self._gamma is None:
+            return
+        for i, key in enumerate(self._gamma_keys):
+            if key is not None and self._gamma.dimming_rejected(key):
+                self._fallback_monitor_to_overlay(i)
 
     def _apply_artificial_dimming(self, monitor_idx):
+        value = self.sliders[monitor_idx].value()
         key = self._gamma_keys[monitor_idx]
         if key is not None:
-            self._gamma.set_dimming(key, self._gamma_level_for_value(self.sliders[monitor_idx].value()))
-        else:
-            self._recalc_overlay(self._overlay_for_monitor[monitor_idx])
+            level = self._gamma_level_for_value(value, allow_black=self._gamma_allow_black[monitor_idx])
+            if not self._gamma.set_dimming(key, level):
+                self._fallback_monitor_to_overlay(monitor_idx)
+            return
+        ov_idx = self._overlay_for_monitor[monitor_idx]
+        if ov_idx is None:
+            if self._overlay_alpha_for_value(value) == 0:
+                return
+            ov_idx = self._ensure_overlay_for_monitor(monitor_idx)
+        self._recalc_overlay(ov_idx)
 
     def _reapply_gamma(self):
-        self._gamma.reapply()
+        failed = self._gamma.reapply()
+        for i, key in enumerate(self._gamma_keys):
+            if key in failed and self.sliders[i].value() < 100:
+                self._fallback_monitor_to_overlay(i)
 
     def _wire_warmth_controls(self):
         self.warmth_slider.setRange(0, 100)
@@ -1121,6 +1170,7 @@ class FlexLuxApp(QWidget):
     def _apply_warmth(self):
         if not self._gamma.set_warmth(warmth_rgb(self._warmth_strength), self._warmth_targets()):
             self._offer_gamma_unlock()
+            self._fallback_rejected_gamma_dimming()
 
     def _set_scheduled_warmth(self, strength):
         # Once scheduled warmth reaches zero, the slider shows the night level

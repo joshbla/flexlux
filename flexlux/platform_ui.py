@@ -14,6 +14,9 @@ class PlatformUIConfig:
     use_manual_tray_menu: bool
     # The panel can't take typing on its own; see mac_typing.
     panel_needs_typing_help: bool
+    # Keep overlays offscreen when transparent so WindowServer does not
+    # composite full-screen alpha layers at neutral brightness.
+    hide_transparent_overlay: bool
 
 
 _MACOS = PlatformUIConfig(
@@ -30,6 +33,7 @@ _MACOS = PlatformUIConfig(
     use_event_filter=False,
     use_manual_tray_menu=True,
     panel_needs_typing_help=True,
+    hide_transparent_overlay=True,
 )
 
 _WINDOWS = PlatformUIConfig(
@@ -40,6 +44,7 @@ _WINDOWS = PlatformUIConfig(
     use_event_filter=True,
     use_manual_tray_menu=False,
     panel_needs_typing_help=False,
+    hide_transparent_overlay=False,
 )
 
 _LINUX = PlatformUIConfig(
@@ -50,6 +55,7 @@ _LINUX = PlatformUIConfig(
     use_event_filter=True,
     use_manual_tray_menu=False,
     panel_needs_typing_help=False,
+    hide_transparent_overlay=False,
 )
 
 

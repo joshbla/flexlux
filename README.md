@@ -113,9 +113,9 @@ The executable will be created in the `dist/` directory.
 3. Move the slider:
    - **Right** (100-200): Increase hardware brightness
    - **Center** (100): Minimum hardware brightness
-   - **Left** (0-100): Apply artificial darkening overlay
+   - **Left** (0-100): Dim below the hardware minimum
 
-On macOS, displays that are mirroring each other are darkened through each display's own color output instead of the shared overlay, so each one dims independently and can be taken all the way to black.
+On macOS, FlexLux dims each display through its color output. This saves graphics work by avoiding a full-screen overlay. Ordinary displays keep about 10% output at the darkest setting. Mirrored displays can dim independently all the way to black. If a display's color controls are unavailable, FlexLux uses an overlay for software dimming.
 
 ### Primary monitor
 
@@ -150,13 +150,13 @@ The **Schedule** checkbox below Warmth (also **Daily Schedule** in the tray menu
 
 The schedule never raises brightness unless **Brighten back in the morning** is checked (it is off by default). With it off, the schedule only darkens: a screen already darker than the schedule's level is left alone, and after night it stays dimmed until you raise it yourself. With it on, wake up brings each monitor to the **Morning brightness** shown under it on the schedule page (a hardware brightness percentage; screens without hardware control end undimmed), and the day continues at that level. Only wake up raises brightness; if the computer sleeps through it, the screen is not brightened.
 
-The arrow at the end of the row opens the schedule page, where the four times, the night warmth (2500K by default), and the night dimming (45% darker by default) can be changed; each shows its current value. Night dimming matches the Artificial half of the brightness slider: the left end is darkest. Wake up has to start after wind down ends; times out of order are not applied. Scheduled dimming uses the same range as the brightness slider, so on a monitor with hardware control the backlight dims first and the darkening overlay takes over below it.
+The arrow at the end of the row opens the schedule page, where the four times, the night warmth (2500K by default), and the night dimming (45% darker by default) can be changed; each shows its current value. Night dimming matches the Artificial half of the brightness slider: the left end is darkest. Wake up has to start after wind down ends; times out of order are not applied. Scheduled dimming uses the same range as the brightness slider, so on a monitor with hardware control the backlight dims first and software dimming takes over below it.
 
-Moving a brightness slider during the day sets that monitor's daytime brightness. Darkening it into the overlay during the day, for a dark room, is held instead: warmth still follows the schedule, the screen dims further only once the schedule would be darker than the held level, and the hold ends when the next day starts (wake up brings it to the morning brightness only if Brighten back in the morning is checked). Any other change by hand, including warmth at any time and brightness outside the day, pauses the schedule until **Resume** is clicked (on the schedule row or in the tray menu) or the next wake up starts; the pause survives restarts. Starting FlexLux, resuming, and waking the computer from sleep go straight toward the current scheduled state, crossing large differences over about ten seconds instead of jumping. Turning the schedule off leaves the screen as it is.
+Moving a brightness slider during the day sets that monitor's daytime brightness. If you dim below the hardware minimum during the day, FlexLux holds that level: warmth still follows the schedule, the screen dims further only once the schedule would be darker than the held level, and the hold ends when the next day starts (wake up brings it to the morning brightness only if Brighten back in the morning is checked). Any other change by hand, including warmth at any time and brightness outside the day, pauses the schedule until **Resume** is clicked (on the schedule row or in the tray menu) or the next wake up starts; the pause survives restarts. Starting FlexLux, resuming, and waking the computer from sleep go straight toward the current scheduled state, crossing large differences over about ten seconds instead of jumping. Turning the schedule off leaves the screen as it is.
 
 ### Gamma notes
 
-Warmth and mirrored-display dimming write each display's gamma ramp. Other apps that also write it, such as f.lux, fight with FlexLux and cause flicker; quit them while using these features. FlexLux puts the original ramps back when it quits.
+Warmth on all platforms and software dimming on macOS use each display's gamma ramp. Other apps that also write it, such as f.lux, can cause flicker; quit them while using these features. FlexLux puts the original ramps back when it quits.
 
 - **Windows**: by default Windows refuses strong gamma changes, so very warm settings are weakened. When that happens FlexLux offers **Allow Stronger Warmth...** in the tray menu, which asks for administrator approval to set the `GdiIcmGammaRange` registry value; sign out and back in for it to take effect. Gamma changes do not apply to displays running in HDR mode.
 - **Linux**: requires X11 (XRandR). Warmth is hidden under Wayland, where X11 gamma changes never reach the screen.
@@ -171,7 +171,7 @@ Right-click the tray icon for additional options.
   ```bash
   brew install m1ddc
   ```
-  This is optional — if `m1ddc` is not installed, or if a display doesn't support DDC/CI (common with TVs), the hardware brightness side of the slider will be grayed out and the artificial darkening overlay still works normally.
+  This is optional — if `m1ddc` is not installed, or if a display doesn't support DDC/CI (common with TVs), the hardware brightness side of the slider will be grayed out and software dimming still works normally.
 
 ## Troubleshooting
 
@@ -183,7 +183,7 @@ If brightness control doesn't work:
 
 ### Hardware brightness stopped working after a monitor firmware update
 
-Some monitors turn off DDC/CI, or hide its menu option, while Variable Refresh Rate (VRR, also called Adaptive-Sync, FreeSync or G-SYNC) is on. A firmware update can also reset the setting. The symptom is that the hardware side of the slider is unavailable, or controls a different screen, and only the artificial darkening overlay affects the monitor.
+Some monitors turn off DDC/CI, or hide its menu option, while Variable Refresh Rate (VRR, also called Adaptive-Sync, FreeSync or G-SYNC) is on. A firmware update can also reset the setting. The symptom is that the hardware side of the slider is unavailable, or controls a different screen, and only software dimming affects the monitor.
 
 - Turn off VRR in the monitor's on-screen menu, then check that DDC/CI is enabled.
 - Quit and reopen FlexLux. It looks for hardware brightness only at startup and when the screen setup changes.
@@ -192,7 +192,7 @@ Tested with an ASUS ROG Strix OLED XG32UCWMG: after a firmware update, DDC/CI wa
 
 ### Hardware brightness not working through a KVM switch or USB-C hub
 
-Hardware brightness uses DDC/CI, which travels over the video cable itself. Many KVM switches and budget USB-C hubs/docks pass the monitor's identity (EDID) but drop DDC/CI traffic, so the display still appears by name while brightness commands fail. The symptom is that the hardware side of the slider is unavailable and only the artificial darkening overlay works.
+Hardware brightness uses DDC/CI, which travels over the video cable itself. Many KVM switches and budget USB-C hubs/docks pass the monitor's identity (EDID) but drop DDC/CI traffic, so the display still appears by name while brightness commands fail. The symptom is that the hardware side of the slider is unavailable and only software dimming works.
 
 - On macOS, you can confirm this with `m1ddc`: run `m1ddc display list` to find the display number, then `m1ddc display <number> get luminance`. A "DDC communication failure" error while the monitor is listed means something in the video path is blocking DDC/CI.
 - Some links relay brightness changes but corrupt the monitor's replies, so reads return a different, often impossible, value each time. FlexLux detects this at startup: it still offers hardware brightness but stops reading it back, so brightness changed with the monitor's own buttons is not reflected in the slider.

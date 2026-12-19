@@ -366,16 +366,26 @@ class MacBrightnessBackend:
         return [d['name'] for d in self._displays]
 
     def gamma_dimming_key(self, display_name):
-        """Gamma controller key for a display that must be dimmed through gamma.
+        """Gamma controller key for dimming this display via its color table.
 
-        Displays in a mirror set return their CGDirectDisplayID: an overlay
-        window would be drawn on every display in the set. Others return None
-        and use the overlay.
+        Every macOS display returns its CGDirectDisplayID so FlexLux can dim it
+        without keeping a full-screen translucent overlay onscreen.
         """
         d = self._find_display(display_name)
-        if d is None or not d['mirrored']:
+        if d is None:
             return None
         return d['id']
+
+    def allows_black_dimming(self, display_name):
+        """True when gamma dimming may reach full black at slider 0.
+
+        Only displays in a mirror set allow full black, since another display
+        in the set keeps the desktop and FlexLux panel visible.
+        """
+        d = self._find_display(display_name)
+        if d is None:
+            return False
+        return bool(d['mirrored'])
 
     def warmth_output_key(self, display_name):
         """CGDirectDisplayID of the display, the key MacGammaController uses."""

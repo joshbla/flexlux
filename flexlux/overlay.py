@@ -231,7 +231,10 @@ class OverlayWindow(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
-        self.setWindowFlags(get_ui_config().overlay_flags)
+        ui = get_ui_config()
+        self._hide_when_transparent = ui.hide_transparent_overlay
+        self._macos_config_pending = False
+        self.setWindowFlags(ui.overlay_flags)
 
         if geometry is None:
             desktop = QApplication.desktop()
@@ -242,14 +245,34 @@ class OverlayWindow(QWidget):
 
         self._target_geometry = geometry
         self.setGeometry(geometry)
-        self.show()
+        if not self._hide_when_transparent:
+            self.show()
+            if platform.system() == 'Darwin':
+                self._schedule_macos_config()
 
-        if platform.system() == 'Darwin':
-            geo = self._target_geometry
-            QTimer.singleShot(0, lambda: _apply_macos_overlay_config(self, geo))
+    def _schedule_macos_config(self):
+        if self._macos_config_pending:
+            return
+        self._macos_config_pending = True
+        QTimer.singleShot(0, self._apply_macos_config_if_visible)
+
+    def _apply_macos_config_if_visible(self):
+        self._macos_config_pending = False
+        if self.isVisible() and (not self._hide_when_transparent or self.alpha > 0):
+            _apply_macos_overlay_config(self, self._target_geometry)
 
     def setTransparency(self, alpha):
         self.alpha = alpha
+        if self._hide_when_transparent:
+            if alpha > 0:
+                if not self.isVisible():
+                    self.show()
+                    if platform.system() == 'Darwin':
+                        self._schedule_macos_config()
+                self.repaint()
+            elif self.isVisible():
+                self.hide()
+            return
         self.repaint()
         if self._stack_timer is not None:
             if alpha > 0 and self.isVisible():

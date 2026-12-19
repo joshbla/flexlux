@@ -1,5 +1,5 @@
-"""Per-display gamma control: color warmth for chosen displays, plus dimming
-for displays that an overlay window cannot target on its own.
+"""Per-display gamma control: color warmth for chosen displays, plus
+per-display dimming where supported without translucent overlays.
 
 Each platform controller reads and writes one output's gamma ramps; the
 shared GammaController combines dimming and warmth into a single write so the
@@ -77,6 +77,7 @@ class GammaController:
         self._dim = {}
         self._warmth = {}
         self._written = {}
+        self._pending_reset = set()
         for key in self._list_outputs():
             ramps = self._read(key)
             if ramps is None:
@@ -132,25 +133,69 @@ class GammaController:
         return all(results)
 
     def set_dimming(self, key, level):
-        """Scale one display's output by level (0.0 = black, 1.0 = unchanged)."""
+        """Scale one display's output by level (0.0 = black, 1.0 = unchanged).
+
+        Returns False if gamma is unavailable for key or the OS rejected the
+        requested adjustment.
+        """
         if key not in self._base:
             log.warning("Gamma dimming unavailable for display %s", key)
-            return
-        self._dim[key] = max(0.0, min(1.0, level))
-        self._apply(key)
+            return False
+        level = max(0.0, min(1.0, level))
+        if self._dim[key] == level == 1.0 and key not in self._pending_reset:
+            return True
+        self._dim[key] = level
+        return self._apply(key)
+
+    def clear_dimming(self, key):
+        """Return whether an overlay can safely take over from gamma dimming."""
+        # Keep the requested dimming until the handoff succeeds. A warmth
+        # change during a failed reset must still include the slider level.
+        scale = self._warmth[key]
+        if key in self._written and self._written[key] != scale:
+            if scale != _NEUTRAL_RGB and self._write(key, self._scaled(key, scale)):
+                self._written[key] = scale
+            elif not self._reset(key):
+                return False
+        self._dim[key] = 1.0
+        self._pending_reset.discard(key)
+        return True
+
+    def _reset(self, key):
+        # A failed reset can leave even a black mirror ramp active. Keep it
+        # eligible for restoration on quit, and never reapply the old dimming.
+        base = self._base[key]
+        if not self._write(key, base):
+            current = self._read(key)
+            if current is None or any(abs(c[-1] - b[-1]) > 0.01 for c, b in zip(current, base)):
+                self._pending_reset.add(key)
+                return False
+        self._pending_reset.discard(key)
+        self._written.pop(key, None)
+        return True
+
+    def dimming_rejected(self, key):
+        """True when dimming is active on key but the written ramp did not reach it."""
+        if key not in self._base or self._dim[key] >= 1.0:
+            return False
+        expected = tuple(self._dim[key] * w for w in self._warmth[key])
+        return self._written.get(key) != expected
 
     def _scaled(self, key, scale):
         return [[v * s for v in channel] for channel, s in zip(self._base[key], scale)]
 
     def _apply(self, key):
         scale = tuple(self._dim[key] * w for w in self._warmth[key])
-        if self._written.get(key) == scale:
+        if self._written.get(key) == scale and key not in self._pending_reset:
             return True
-        if scale == _NEUTRAL_RGB and key not in self._written:
-            return True
+        if scale == _NEUTRAL_RGB:
+            return key not in self._written or self._reset(key)
         if self._write(key, self._scaled(key, scale)):
+            self._pending_reset.discard(key)
             self._written[key] = scale
             return True
+        if self._SEARCH_STEPS <= 0:
+            return False
         # The OS rejected the ramp as too far from neutral: apply the
         # strongest partial adjustment it accepts.
         accepted = 0.0
@@ -164,16 +209,25 @@ class GammaController:
             else:
                 high = mid
         if accepted == 0.0:
-            self._write(key, self._base[key])
-        self._written[key] = accepted_scale
+            if key in self._written:
+                self._reset(key)
+        else:
+            self._pending_reset.discard(key)
+            self._written[key] = accepted_scale
         log.warning("Gamma for display %s limited by the OS to %d%% of the requested adjustment",
                     key, int(accepted * 100))
         return False
 
     def reapply(self):
-        """Rewrite ramps that the OS or another app has reset."""
+        """Rewrite ramps that the OS or another app has reset.
+
+        Return displays that need overlay dimming after a failure or delayed reset.
+        """
+        failed = []
         for key, scale in list(self._written.items()):
-            if scale == _NEUTRAL_RGB:
+            if key in self._pending_reset:
+                if self._reset(key):
+                    failed.append(key)
                 continue
             current = self._read(key)
             if current is None:
@@ -181,13 +235,16 @@ class GammaController:
             expected = [channel[-1] * s for channel, s in zip(self._base[key], scale)]
             if any(abs(c[-1] - e) > 0.01 for c, e in zip(current, expected)):
                 log.info("Gamma for display %s was reset; reapplying", key)
-                self._write(key, self._scaled(key, scale))
+                if not self._write(key, self._scaled(key, scale)):
+                    failed.append(key)
+        return failed
 
     def restore(self):
         """Write back every original ramp this controller changed."""
         for key in list(self._written):
             self._write(key, self._base[key])
         self._written.clear()
+        self._pending_reset.clear()
 
     def can_unlock_full_range(self):
         """True when the OS limits gamma strength and FlexLux can lift the limit."""
