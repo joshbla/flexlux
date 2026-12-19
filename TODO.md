@@ -26,6 +26,8 @@
 
 ## Investigate
 
+- Investigate intermittent Windows flashing: compare gamma reset and recovery events with overlay transitions if it recurs.
+
 - Consolidate repeated offscreen panel fixtures for simulated displays, settings and clocks when extending profile and schedule tests. Consider separating panel construction from the main application so the wiring can be tested independently.
 
 - Decide whether FlexLux should control the LG 27GN950's rear lighting over its USB connection, using the protocol OpenRGB already decoded. See [docs/lg-27gn950-usb.md](docs/lg-27gn950-usb.md).

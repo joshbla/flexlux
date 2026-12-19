@@ -336,6 +336,9 @@ class OverlayWindow(QWidget):
 
     def setTransparency(self, alpha):
         alpha = max(0, min(255, int(alpha)))
+        if (self.alpha == 0) != (alpha == 0):
+            log.info("Dimming overlay %s at %s: alpha %d -> %d",
+                     "on" if alpha else "off", self.geometry().getRect(), self.alpha, alpha)
         self.alpha = alpha
         if self._hide_when_transparent:
             if alpha > 0:
@@ -369,6 +372,8 @@ class OverlayWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self.alpha:
+            log.debug("Dimming overlay shown at %s: alpha %d", self.geometry().getRect(), self.alpha)
         if self._is_macos and (not self._hide_when_transparent or self.alpha > 0):
             self._schedule_macos_config(reset_retries=True)
         if self._stacking is not None:
@@ -378,6 +383,8 @@ class OverlayWindow(QWidget):
             self._stack_timer.start()
 
     def hideEvent(self, event):
+        if self.alpha:
+            log.debug("Dimming overlay hidden at %s: alpha %d", self.geometry().getRect(), self.alpha)
         self._cancel_macos_config()
         if self._stack_timer is not None:
             self._stack_timer.stop()

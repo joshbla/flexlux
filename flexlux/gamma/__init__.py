@@ -233,6 +233,9 @@ class GammaController:
             log.warning("Warmth unavailable for display %s", key)
         for key in self._base:
             new_warmth = tuple(rgb) if key in keys else _NEUTRAL_RGB
+            if (self._warmth[key] == _NEUTRAL_RGB) != (new_warmth == _NEUTRAL_RGB):
+                log.info("Warmth requested %s for display %s",
+                         "off" if new_warmth == _NEUTRAL_RGB else "on", key)
             if self._warmth[key] != new_warmth:
                 self._reapply_failures.pop(key, None)
             self._warmth[key] = new_warmth
@@ -482,8 +485,13 @@ class GammaController:
             if not self._ramps_match(current, expected):
                 if self._reapply_failures.get(key, 0) >= self._MAX_REAPPLY_FAILURES:
                     continue
-                log.info("Gamma for display %s was reset; reapplying", key)
                 ok, actual, wrote = self._check_write(key, expected)
+                log.info("Gamma for display %s changed: observed=%s expected=%s "
+                         "warmth=%s dim=%.3f reapply=%s", key,
+                         tuple(round(c[-1], 3) for c in current),
+                         tuple(round(c[-1], 3) for c in expected),
+                         "off" if self._warmth[key] == _NEUTRAL_RGB else "on",
+                         self._dim[key], "verified" if ok else "unverified")
                 if not ok:
                     self._track_unverified_write(key, scale, expected, actual, wrote)
                     self._reapply_failures[key] = self._reapply_failures.get(key, 0) + 1

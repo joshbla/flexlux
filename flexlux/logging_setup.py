@@ -18,7 +18,8 @@ def setup_logging():
     if logger.handlers:
         return
     logger.setLevel(logging.DEBUG)
-    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    fmt = logging.Formatter("%(asctime)s.%(msecs)03d [%(levelname)s] %(message)s",
+                            datefmt="%Y-%m-%d %H:%M:%S")
 
     fh = RotatingFileHandler(os.path.join(log_dir, "FlexLux.log"), maxBytes=1_000_000, backupCount=1)
     fh.setLevel(logging.DEBUG)

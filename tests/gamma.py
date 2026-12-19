@@ -327,6 +327,22 @@ class GammaCoreTests(unittest.TestCase):
         self.assertAlmostEqual(state[1][1][-1], 0.75, places=3)
         self.assertAlmostEqual(state[1][2][-1], 0.5, places=3)
 
+    def test_warmth_log_distinguishes_requests_from_external_changes(self):
+        base = _make_ramp((1.0, 1.0, 1.0), size=16)
+        state = {1: base}
+        ctrl = _FakeGammaController(state, search_steps=0)
+        with self.assertLogs("FlexLux") as events:
+            ctrl.set_warmth((1.0, 0.8, 0.6), [1])
+            ctrl.set_warmth((1.0, 0.7, 0.5), [1])
+            state[1] = base
+            ctrl.reapply()
+            ctrl.reapply()
+            ctrl.set_warmth((1.0, 1.0, 1.0), [])
+        self.assertEqual(len(events.output), 3)
+        self.assertIn("Warmth requested on", events.output[0])
+        self.assertIn("reapply=verified", events.output[1])
+        self.assertIn("Warmth requested off", events.output[2])
+
     def test_reapply_bounds_repeated_warmth_failures(self):
         base = _make_ramp((1.0, 1.0, 1.0), size=16)
         state = {1: base}
@@ -929,7 +945,11 @@ class OverlayTests(unittest.TestCase):
                 self.assertTrue(bool(ov.windowFlags() & Qt.WindowTransparentForInput))
 
                 # Alpha clamping and full-black alpha=255 rendering.
-                ov.setTransparency(300)
+                with self.assertLogs("FlexLux") as events:
+                    ov.setTransparency(100)
+                    ov.setTransparency(300)
+                self.assertEqual(len(events.output), 1)
+                self.assertIn("Dimming overlay on", events.output[0])
                 self.assertEqual(ov.alpha, 255)
                 img = QImage(40, 40, QImage.Format_ARGB32)
                 img.fill(Qt.transparent)
@@ -938,7 +958,9 @@ class OverlayTests(unittest.TestCase):
                 self.assertEqual(img.pixelColor(20, 20).red(), 0)
 
                 # Painting alpha=0 over the alpha=255 buffer must fully clear via Source mode.
-                ov.setTransparency(-5)
+                with self.assertLogs("FlexLux") as events:
+                    ov.setTransparency(-5)
+                self.assertIn("Dimming overlay off", events.output[0])
                 self.assertEqual(ov.alpha, 0)
                 ov.render(img)
                 self.assertEqual(img.pixelColor(20, 20).alpha(), 0)
