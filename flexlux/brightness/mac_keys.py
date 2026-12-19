@@ -9,10 +9,11 @@ continues without this feature.
 import ctypes
 import logging
 import threading
+import time
 
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("FlexLux")
 
 # AXIsProcessTrusted lets us distinguish "permission denied" from other
 # CGEventTapCreate failures on modern macOS. It ships with pyobjc's
@@ -41,7 +42,11 @@ CGEventTapCallBack = ctypes.CFUNCTYPE(
     ctypes.c_void_p,
 )
 
-_HEALTH_CHECK_INTERVAL_MS = 30000
+_HEALTH_CHECK_INTERVAL_MS = 5000
+# Minimum interval between immediate in-callback re-enables so a system
+# condition that repeatedly disables the tap (e.g. Secure Event Input) falls
+# back to the health timer instead of tight-looping in the callback.
+_IMMEDIATE_REENABLE_COOLDOWN_S = 1.0
 
 
 class MacBrightnessKeyInterceptor(QObject):
@@ -71,6 +76,8 @@ class MacBrightnessKeyInterceptor(QObject):
         self._health_timer = None
         self._lock = threading.Lock()
         self._cancelled = False
+        self._stopping = False
+        self._last_reenable_at = None
         # When start() returns False, this is 'permission', 'timeout', or
         # 'error'. None means start() has not been attempted or it succeeded.
         self.failure_reason = None
@@ -103,6 +110,8 @@ class MacBrightnessKeyInterceptor(QObject):
         Accessibility permission).
         """
         self._cancelled = False
+        self._stopping = False
+        self._last_reenable_at = None
         try:
             self._load_frameworks()
         except Exception as e:
@@ -140,6 +149,7 @@ class MacBrightnessKeyInterceptor(QObject):
 
     def stop(self):
         """Tear down the event tap and background thread.  Safe in every state."""
+        self._stopping = True
         if self._health_timer is not None:
             self._health_timer.stop()
             self._health_timer = None
@@ -222,9 +232,11 @@ class MacBrightnessKeyInterceptor(QObject):
         return False
 
     def reenable_tap(self):
-        if self._tap and self._cg:
+        tap = self._tap
+        cg = self._cg
+        if tap and cg and not self._stopping:
             try:
-                self._cg.CGEventTapEnable(self._tap, True)
+                cg.CGEventTapEnable(tap, True)
             except Exception as e:
                 log.warning("Failed to re-enable brightness key event tap: %s", e)
 
@@ -336,11 +348,23 @@ class MacBrightnessKeyInterceptor(QObject):
         # exception here cannot propagate into CoreGraphics.
         try:
             if event_type in (_kCGEventTapDisabledByTimeout, _kCGEventTapDisabledByUserInput):
-                # The _check_health QTimer owns re-enabling; just log here.
+                if self._stopping or self._cancelled:
+                    return cg_event
                 cause = ("timeout" if event_type == _kCGEventTapDisabledByTimeout
                          else "user input")
-                log.info("Brightness key event tap disabled by %s; health timer will re-enable",
-                         cause)
+                now = time.monotonic()
+                if (self._last_reenable_at is None
+                        or now - self._last_reenable_at >= _IMMEDIATE_REENABLE_COOLDOWN_S):
+                    self._last_reenable_at = now
+                    log.warning(
+                        "Brightness key event tap disabled by %s; re-enabling immediately",
+                        cause)
+                    self.reenable_tap()
+                else:
+                    log.warning(
+                        "Brightness key event tap disabled again by %s; "
+                        "deferring re-enable to health timer",
+                        cause)
                 return cg_event
 
             if event_type != NX_SYSDEFINED:
@@ -423,7 +447,7 @@ class MacBrightnessKeyInterceptor(QObject):
             # may have set _cancelled while we were still setting up. If so,
             # tear down the now-live tap instead of entering the run loop.
             with self._lock:
-                if self._cancelled:
+                if self._cancelled or self._stopping:
                     self._teardown_tap()
                     return
 
@@ -440,6 +464,6 @@ class MacBrightnessKeyInterceptor(QObject):
     # ------------------------------------------------------------------
 
     def _check_health(self):
-        if self._tap and not self.is_tap_enabled():
-            log.info("Brightness key event tap found disabled, re-enabling")
+        if not self._stopping and self._tap and not self.is_tap_enabled():
+            log.warning("Brightness key event tap found disabled, re-enabling")
             self.reenable_tap()

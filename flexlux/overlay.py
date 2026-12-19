@@ -10,40 +10,83 @@ from flexlux.platform_ui import get_ui_config
 log = logging.getLogger("FlexLux")
 
 
-class _WindowsOverlayStacking:
-    """Repair actual z-order, even when Windows still reports WS_EX_TOPMOST."""
+_GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x00000008
+_WS_EX_TRANSPARENT = 0x00000020
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_LAYERED = 0x00080000
+_WS_EX_NOACTIVATE = 0x08000000
+_MACOS_CONFIG_RETRY_DELAYS_MS = (0, 50, 150)
 
-    def __init__(self):
+
+class _WindowsOverlayStacking:
+    """Repair actual z-order and click-through styles on Windows overlays,
+    even when Windows still reports WS_EX_TOPMOST or drops styles at alpha=255."""
+
+    def __init__(self, user32=None, dwm=None):
         import ctypes
         from ctypes import wintypes
 
         self._ctypes = ctypes
         self._types = wintypes
-        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self._dwm = ctypes.WinDLL("dwmapi")
-        self._callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        self._user32.EnumWindows.argtypes = [self._callback_type, wintypes.LPARAM]
-        self._user32.IsWindowVisible.argtypes = [wintypes.HWND]
-        self._user32.IsIconic.argtypes = [wintypes.HWND]
-        self._user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        self._user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        self._user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        if ctypes.sizeof(ctypes.c_void_p) == 8:
-            self._get_style = self._user32.GetWindowLongPtrW
+        if user32 is None:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            self._callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            user32.EnumWindows.argtypes = [self._callback_type, wintypes.LPARAM]
+            user32.IsWindowVisible.argtypes = [wintypes.HWND]
+            user32.IsIconic.argtypes = [wintypes.HWND]
+            user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            if ctypes.sizeof(ctypes.c_void_p) == 8:
+                self._get_style = user32.GetWindowLongPtrW
+                self._set_style = user32.SetWindowLongPtrW
+            else:
+                self._get_style = user32.GetWindowLongW
+                self._set_style = user32.SetWindowLongW
+            self._get_style.argtypes = [wintypes.HWND, ctypes.c_int]
+            self._get_style.restype = ctypes.c_ssize_t
+            self._set_style.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            self._set_style.restype = ctypes.c_ssize_t
+            user32.SetWindowPos.argtypes = [
+                wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, wintypes.UINT,
+            ]
         else:
-            self._get_style = self._user32.GetWindowLongW
-        self._get_style.argtypes = [wintypes.HWND, ctypes.c_int]
-        self._get_style.restype = ctypes.c_ssize_t
-        self._user32.SetWindowPos.argtypes = [
-            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, ctypes.c_int, wintypes.UINT,
-        ]
-        self._dwm.DwmGetWindowAttribute.argtypes = [
-            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
-        ]
+            self._callback_type = lambda fn: fn
+            self._get_style = (user32.GetWindowLongPtrW
+                               if hasattr(user32, "GetWindowLongPtrW") else user32.GetWindowLongW)
+            self._set_style = (user32.SetWindowLongPtrW
+                               if hasattr(user32, "SetWindowLongPtrW") else user32.SetWindowLongW)
+        if dwm is None:
+            dwm = ctypes.WinDLL("dwmapi")
+            dwm.DwmGetWindowAttribute.argtypes = [
+                wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+            ]
+        self._user32 = user32
+        self._dwm = dwm
         self._failure_logged = False
 
+    def ensure_click_through(self, overlay):
+        """Ensure WS_EX_LAYERED | WS_EX_TRANSPARENT are set so even alpha=255
+        full-black overlays pass all pointer events through."""
+        required = _WS_EX_LAYERED | _WS_EX_TRANSPARENT
+        style = self._get_style(overlay, _GWL_EXSTYLE)
+        if (style & required) == required:
+            return True
+        if hasattr(self._ctypes, "set_last_error"):
+            self._ctypes.set_last_error(0)
+        prev = self._set_style(overlay, _GWL_EXSTYLE, style | required)
+        err = self._ctypes.get_last_error() if hasattr(self._ctypes, "get_last_error") else 0
+        if prev == 0 and err != 0:
+            if not self._failure_logged:
+                log.warning("Could not enforce Windows overlay click-through (error %s)", err)
+                self._failure_logged = True
+            return False
+        return True
+
     def ensure_above_apps(self, overlay):
+        self.ensure_click_through(overlay)
         c, w, user32 = self._ctypes, self._types, self._user32
         bounds = w.RECT()
         if not user32.GetWindowRect(overlay, c.byref(bounds)):
@@ -64,18 +107,18 @@ class _WindowsOverlayStacking:
                 return True
             pid = w.DWORD()
             user32.GetWindowThreadProcessId(hwnd, c.byref(pid))
-            style = self._get_style(hwnd, -20)
+            style = self._get_style(hwnd, _GWL_EXSTYLE)
             if pid.value == process.value:
                 # Preserve the panel, menus and tooltips above repaired overlays.
                 # Click-through windows are our other dimming overlays.
-                if not style & 0x20:  # WS_EX_TRANSPARENT
+                if not style & _WS_EX_TRANSPARENT:
                     own_ui.append(hwnd)
                 return True
             if found_overlay or obstructed:
                 return True
             # Tool windows and non-activating system surfaces (task switcher,
             # notifications, menus) legitimately live above ordinary apps.
-            if style & (0x80 | 0x08000000):  # TOOLWINDOW | NOACTIVATE
+            if style & (_WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE):
                 return True
             name = c.create_unicode_buffer(256)
             user32.GetClassNameW(hwnd, name, len(name))
@@ -97,7 +140,7 @@ class _WindowsOverlayStacking:
         callback = self._callback_type(inspect)
         if not user32.EnumWindows(callback, 0) or not found_overlay:
             return
-        if not obstructed and self._get_style(overlay, -20) & 0x8:
+        if not obstructed and self._get_style(overlay, _GWL_EXSTYLE) & _WS_EX_TOPMOST:
             return
         if not self._raise_without_activation(overlay):
             return
@@ -114,27 +157,30 @@ class _WindowsOverlayStacking:
         if self._user32.SetWindowPos(hwnd, self._types.HWND(-1), 0, 0, 0, 0, 0x0013):
             return True
         if not self._failure_logged:
-            log.warning("Could not restore Windows overlay stacking: %s",
-                        self._ctypes.WinError(self._ctypes.get_last_error()))
+            err = self._ctypes.get_last_error() if hasattr(self._ctypes, "get_last_error") else 0
+            log.warning("Could not restore Windows overlay stacking (error %s)", err)
             self._failure_logged = True
         return False
 
 
 def _apply_macos_overlay_config(widget, target_geometry):
-    """Set NSWindow properties so the overlay stays above fullscreen content
-    and is invisible in Mission Control.  Called after the Qt window is fully
-    realised; the Qt-level flags are left untouched.
+    """Set NSWindow properties so the overlay stays click-through, above
+    fullscreen content, and invisible in Mission Control. Called after the Qt
+    window is fully realised; the Qt-level flags are left untouched.
 
     Also forces the NSWindow frame to *target_geometry* (a QRect in Qt logical
     coordinates) via Cocoa, bypassing macOS constraints that can shrink
-    frameless Qt windows to less than full-screen size."""
+    frameless Qt windows to less than full-screen size.
+
+    Returns True if the NSWindow was configured, False otherwise.
+    """
     import ctypes
 
     try:
         objc = ctypes.cdll.LoadLibrary('/usr/lib/libobjc.A.dylib')
     except OSError:
         log.warning("Could not load libobjc — macOS overlay config skipped")
-        return
+        return False
 
     objc.sel_registerName.restype = ctypes.c_void_p
     objc.sel_registerName.argtypes = [ctypes.c_char_p]
@@ -156,7 +202,12 @@ def _apply_macos_overlay_config(widget, target_geometry):
     ns_window = send(view, objc.sel_registerName(b'window'))
     if not ns_window:
         log.warning("Could not obtain NSWindow from overlay — config skipped")
-        return
+        return False
+
+    # Enforce click-through and deactivation persistence before elevating the
+    # window to screen-saver level, so it can never intercept clicks.
+    send_bool(ns_window, objc.sel_registerName(b'setIgnoresMouseEvents:'), True)
+    send_bool(ns_window, objc.sel_registerName(b'setHidesOnDeactivate:'), False)
 
     # Window level: kCGScreenSaverWindowLevel (1000).
     send_long(ns_window, objc.sel_registerName(b'setLevel:'), 1000)
@@ -168,8 +219,10 @@ def _apply_macos_overlay_config(widget, target_geometry):
     #   fullScreenAuxiliary  (1 << 8 = 256)  — allowed on fullscreen Spaces
     send_ulong(ns_window, objc.sel_registerName(b'setCollectionBehavior:'), 1 | 16 | 64 | 256)
 
-    send_bool(ns_window, objc.sel_registerName(b'setHidesOnDeactivate:'), False)
-    send_bool(ns_window, objc.sel_registerName(b'setIgnoresMouseEvents:'), True)
+    primary = QApplication.primaryScreen()
+    if primary is None:
+        log.warning("No primary screen available — macOS overlay frame skipped")
+        return False
 
     # Force NSWindow frame to the exact target screen geometry.
     # macOS can silently constrain frameless Qt windows to ~20px less than
@@ -183,23 +236,7 @@ def _apply_macos_overlay_config(widget, target_geometry):
     class CGRect(ctypes.Structure):
         _fields_ = [('origin', CGPoint), ('size', CGSize)]
 
-    # Convert the target rect (Qt global coords, origin at the primary screen's
-    # top-left, Y growing downward) into a Cocoa global frame (origin at the
-    # primary screen's bottom-left, Y growing upward). The window's bottom edge
-    # in Qt coords is target.y()+height(); in Cocoa that same edge sits at
-    # primary_h - (target.y()+height()). This offset is anchored to the PRIMARY
-    # screen's height for every overlay, regardless of which screen the target is
-    # on, because both coordinate spaces share the primary screen as their origin
-    # reference. Verified correct for: target == primary (y=0 -> cocoa_y=0), a
-    # screen above the primary (negative Qt y -> cocoa_y near/above primary_h),
-    # and a screen beside the primary with a different height. primary_h must be
-    # the primary screen's FULL geometry height (geometry(), not
-    # availableGeometry()) and the target must be Qt global geometry; both hold
-    # here (target comes from QDesktopWidget.screenGeometry, which is global, and
-    # geometry() includes the menu-bar area just as the Cocoa primary frame does).
-    # On HiDPI displays Qt geometry() and NSWindow setFrame both use logical
-    # points, so no devicePixelRatio scaling is needed.
-    primary_h = QApplication.primaryScreen().geometry().height()
+    primary_h = primary.geometry().height()
     cocoa_x = float(target_geometry.x())
     cocoa_y = float(primary_h - target_geometry.y() - target_geometry.height())
     frame = CGRect(
@@ -213,6 +250,7 @@ def _apply_macos_overlay_config(widget, target_geometry):
 
     log.info("macOS overlay: NSWindow %#x  level=1000  behavior=337  frame=(%g,%g %gx%g)",
              ns_window, cocoa_x, cocoa_y, target_geometry.width(), target_geometry.height())
+    return True
 
 
 class OverlayWindow(QWidget):
@@ -221,20 +259,32 @@ class OverlayWindow(QWidget):
         self.alpha = 0
         self._stacking = None
         self._stack_timer = None
+        self._macos_config_timer = None
+        self._macos_config_attempt = 0
+        self._macos_config_applied = False
+        self._is_macos = platform.system() == 'Darwin'
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         if platform.system() == 'Windows':
-            self.setAttribute(Qt.WA_ShowWithoutActivating)
             self._stacking = _WindowsOverlayStacking()
             self._stack_timer = QTimer(self)
             self._stack_timer.setInterval(500)
             self._stack_timer.timeout.connect(self._ensure_stacking)
+        if self._is_macos:
+            self._macos_config_timer = QTimer(self)
+            self._macos_config_timer.setSingleShot(True)
+            self._macos_config_timer.timeout.connect(self._apply_macos_config_if_visible)
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
         ui = get_ui_config()
         self._hide_when_transparent = ui.hide_transparent_overlay
-        self._macos_config_pending = False
-        self.setWindowFlags(ui.overlay_flags)
+        # WindowTransparentForInput enforces native click-through immediately
+        # on macOS (ignoresMouseEvents), Windows (WS_EX_LAYERED |
+        # WS_EX_TRANSPARENT) and Linux X11 (XShape input mask), including at
+        # alpha=255 full black and before delayed Cocoa configuration runs.
+        self.setWindowFlags(
+            ui.overlay_flags | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
 
         if geometry is None:
             desktop = QApplication.desktop()
@@ -247,33 +297,64 @@ class OverlayWindow(QWidget):
         self.setGeometry(geometry)
         if not self._hide_when_transparent:
             self.show()
-            if platform.system() == 'Darwin':
-                self._schedule_macos_config()
+            if self._is_macos:
+                self._schedule_macos_config(reset_retries=True)
 
-    def _schedule_macos_config(self):
-        if self._macos_config_pending:
+    def _cancel_macos_config(self):
+        if self._macos_config_timer is not None:
+            self._macos_config_timer.stop()
+        self._macos_config_attempt = 0
+        self._macos_config_applied = False
+
+    def _schedule_macos_config(self, reset_retries=False):
+        if self._macos_config_timer is None:
             return
-        self._macos_config_pending = True
-        QTimer.singleShot(0, self._apply_macos_config_if_visible)
+        if reset_retries:
+            self._macos_config_attempt = 0
+            self._macos_config_applied = False
+        if self._macos_config_timer.isActive():
+            return
+        if self._macos_config_attempt >= len(_MACOS_CONFIG_RETRY_DELAYS_MS):
+            return
+        delay = _MACOS_CONFIG_RETRY_DELAYS_MS[self._macos_config_attempt]
+        self._macos_config_timer.start(delay)
 
     def _apply_macos_config_if_visible(self):
-        self._macos_config_pending = False
-        if self.isVisible() and (not self._hide_when_transparent or self.alpha > 0):
-            _apply_macos_overlay_config(self, self._target_geometry)
+        if not self.isVisible() or (self._hide_when_transparent and self.alpha <= 0):
+            self._cancel_macos_config()
+            return
+        if _apply_macos_overlay_config(self, self._target_geometry):
+            if self._macos_config_timer is not None:
+                self._macos_config_timer.stop()
+            self._macos_config_applied = True
+            self._macos_config_attempt = 0
+            return
+        self._macos_config_attempt += 1
+        if self._macos_config_attempt < len(_MACOS_CONFIG_RETRY_DELAYS_MS):
+            delay = _MACOS_CONFIG_RETRY_DELAYS_MS[self._macos_config_attempt]
+            self._macos_config_timer.start(delay)
 
     def setTransparency(self, alpha):
+        alpha = max(0, min(255, int(alpha)))
         self.alpha = alpha
         if self._hide_when_transparent:
             if alpha > 0:
                 if not self.isVisible():
                     self.show()
-                    if platform.system() == 'Darwin':
-                        self._schedule_macos_config()
+                    if self._is_macos:
+                        self._schedule_macos_config(reset_retries=True)
+                elif self._is_macos and not self._macos_config_applied:
+                    self._schedule_macos_config()
                 self.repaint()
-            elif self.isVisible():
-                self.hide()
+            else:
+                self._cancel_macos_config()
+                if self.isVisible():
+                    self.hide()
             return
-        self.repaint()
+        if alpha > 0 and not self.isVisible():
+            self.show()
+        if self.isVisible():
+            self.repaint()
         if self._stack_timer is not None:
             if alpha > 0 and self.isVisible():
                 self._ensure_stacking()
@@ -288,16 +369,24 @@ class OverlayWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self._is_macos and (not self._hide_when_transparent or self.alpha > 0):
+            self._schedule_macos_config(reset_retries=True)
+        if self._stacking is not None:
+            self._stacking.ensure_click_through(int(self.winId()))
         if self._stack_timer is not None and self.alpha > 0:
             self._ensure_stacking()
             self._stack_timer.start()
 
     def hideEvent(self, event):
+        self._cancel_macos_config()
         if self._stack_timer is not None:
             self._stack_timer.stop()
         super().hideEvent(event)
 
     def paintEvent(self, _):
         painter = QPainter(self)
+        # Source mode overwrites the backing store cleanly so reducing alpha
+        # from 255 (solid black) down to 0 never leaves stale dark pixels.
+        painter.setCompositionMode(QPainter.CompositionMode_Source)
         color = QColor(0, 0, 0, self.alpha)
         painter.fillRect(self.rect(), color)

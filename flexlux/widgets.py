@@ -1,9 +1,46 @@
-from PyQt5.QtCore import Qt, QEvent, QPointF, QRectF, QSize
+from PyQt5.QtCore import Qt, QEvent, QPoint, QPointF, QRectF, QSize, QTime, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
-from PyQt5.QtWidgets import QAbstractButton, QCheckBox
+from PyQt5.QtWidgets import (QAbstractButton, QCheckBox, QSlider, QStyle, QStyleOptionSlider, QTimeEdit,
+                             QToolTip)
+
+from flexlux.platform_ui import get_ui_config
+
+_KEYBOARD_FOCUS_REASONS = (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
 
 
-class PanelCheckBox(QCheckBox):
+def _focus_pen():
+    return QPen(QColor(get_ui_config().focus_ring_color), 2)
+
+
+class _FocusRing:
+    """Tracks whether focus came from the keyboard, since, as on macOS, a
+    control clicked with the pointer shows no focus ring."""
+
+    _keyboard_focus = False
+
+    def _set_keyboard_focus(self, on):
+        if on != self._keyboard_focus:
+            self._keyboard_focus = on
+            self.update()
+
+    def focusInEvent(self, event):
+        self._set_keyboard_focus(event.reason() in _KEYBOARD_FOCUS_REASONS)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._set_keyboard_focus(False)
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        self._set_keyboard_focus(True)
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        self._set_keyboard_focus(False)
+        super().mousePressEvent(event)
+
+
+class PanelCheckBox(_FocusRing, QCheckBox):
     """Checkbox drawn by FlexLux so it looks the same on every platform.
 
     The stylesheet still sets the label's font and color.
@@ -45,6 +82,11 @@ class PanelCheckBox(QCheckBox):
         painter.setBrush(fill)
         painter.drawRoundedRect(box, 3, 3)
 
+        if self._keyboard_focus and self.hasFocus():
+            painter.setPen(_focus_pen())
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(box.adjusted(-1, -1, 1, 1), 4, 4)
+
         if self.isChecked():
             check = QPainterPath(QPointF(box.left() + 3.2, box.center().y() + 0.2))
             check.lineTo(QPointF(box.left() + 5.8, box.bottom() - 3.4))
@@ -71,14 +113,14 @@ class PanelCheckBox(QCheckBox):
         super().leaveEvent(event)
 
 
-class PrimaryToggle(QAbstractButton):
+class PrimaryToggle(_FocusRing, QAbstractButton):
     """A small dot and "Primary" label that marks one monitor as primary.
 
     It sits at the right end of the monitor's name label, no taller than the
     label's text. When the name leaves too little room it shrinks to the dot,
-    and if the name still does not fit, the label shows it shortened with the
-    full name in its tooltip. Muted draws it faded while the choice has no
-    effect. The stylesheet sets the font.
+    and if the name still does not fit, the label shows it shortened with the full name in its tooltip.
+    Muted draws it faded while the choice has no effect. The stylesheet sets
+    the font.
     """
 
     _DOT = 7
@@ -153,6 +195,10 @@ class PrimaryToggle(QAbstractButton):
             painter.setPen(QPen(color, 1))
             painter.setBrush(Qt.NoBrush)
         painter.drawEllipse(dot)
+        if self._keyboard_focus and self.hasFocus():
+            painter.setPen(_focus_pen())
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(dot.adjusted(-2, -2, 2, 2))
         if self._compact:
             return
         text.setAlphaF(alpha)
@@ -169,3 +215,153 @@ class PrimaryToggle(QAbstractButton):
     def leaveEvent(self, event):
         self.update()
         super().leaveEvent(event)
+
+
+class BrightnessSlider(_FocusRing, QSlider):
+    """Horizontal slider with an optional detent and a described value.
+
+    While dragged or clicked with the pointer, positions within snap_range
+    of snap_to settle on it, so the midpoint is easy to hit. Arrow keys,
+    Page Up/Down and the scroll wheel are deliberate and step through the
+    detent one value at a time, so every value stays reachable and nothing
+    jumps. describe(value) gives the text shown in the tooltip, next to the
+    handle after each user change, and read by screen readers.
+    """
+
+    def __init__(self, parent=None, minimum=0, maximum=200, snap_to=None, snap_range=5, describe=str):
+        super().__init__(Qt.Horizontal, parent)
+        self.setRange(minimum, maximum)
+        self._snap_to = snap_to
+        self._snap_range = snap_range
+        self._describe = describe
+        self._pointer = False
+        self.actionTriggered.connect(self._on_action)
+        self.valueChanged.connect(self.update_value_text)
+        self.update_value_text()
+
+    def set_describe(self, describe):
+        self._describe = describe
+        self.update_value_text()
+
+    def _on_action(self, action):
+        if (self._pointer and self._snap_to is not None and self.sliderPosition() != self._snap_to
+                and abs(self.sliderPosition() - self._snap_to) <= self._snap_range):
+            self.setSliderPosition(self._snap_to)
+        # The new value is applied after this signal, so show it once it is.
+        QTimer.singleShot(0, self._show_value_tip)
+
+    def update_value_text(self, *_):
+        """Call when the text describe gives may have changed without the
+        value changing, or after setting the value with signals blocked."""
+        text = self._describe(self.value())
+        self.setToolTip(text)
+        self.setAccessibleDescription(text)
+
+    def _handle_rect(self):
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        return self.style().subControlRect(QStyle.CC_Slider, option, QStyle.SC_SliderHandle, self)
+
+    def _show_value_tip(self):
+        if not self.isVisible():
+            return
+        handle = self._handle_rect()
+        QToolTip.showText(self.mapToGlobal(QPoint(handle.center().x(), handle.top())), self.toolTip(), self)
+
+    def mousePressEvent(self, event):
+        self._pointer = True
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        self._pointer = False
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not (self._keyboard_focus and self.hasFocus()):
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(_focus_pen())
+        painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(QRectF(self._handle_rect()).adjusted(-1, -1, 1, 1))
+
+
+class PanelTimeEdit(QTimeEdit):
+    """Time field whose edits count once the user means them.
+
+    committed fires on Return, on leaving the field, and after each arrow
+    step, not on every keystroke, so half-typed times never reach the
+    schedule. Escape throws away typing not yet committed; with nothing to
+    throw away it passes on, so the panel closes as usual. setTime() from
+    code sets the committed time. set_invalid() marks the field and gives
+    screen readers the reason.
+    """
+
+    committed = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # A scroll over the panel must not change a time it merely passes.
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._committed_time = self.time()
+        self._invalid = False
+        self.editingFinished.connect(self._commit)
+
+    def setTime(self, time):
+        self._committed_time = QTime(time)
+        super().setTime(time)
+
+    def set_invalid(self, message):
+        """message: why the entered times are refused, or "" once they are not."""
+        self._invalid = bool(message)
+        self.setAccessibleDescription(message)
+        self.update()
+
+    def _committed_text(self):
+        shown = self.dateTime()
+        shown.setTime(self._committed_time)
+        return self.textFromDateTime(shown)
+
+    def _commit(self):
+        if self.time() != self._committed_time:
+            self._committed_time = self.time()
+            self.committed.emit()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.update()
+
+    def stepBy(self, steps):
+        super().stepBy(steps)
+        self._commit()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.text() != self._committed_text():
+            self.setTime(self._committed_time)
+            self.selectAll()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def wheelEvent(self, event):
+        if not self.hasFocus():
+            event.ignore()
+            return
+        super().wheelEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        ring = self.hasFocus()
+        if not (ring or self._invalid):
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        pen = _focus_pen() if ring else QPen(QColor("#c08040"), 1)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 3, 3)

@@ -1,6 +1,6 @@
 import logging
 import platform
-from typing import Protocol, Optional
+from typing import Protocol, Optional, Union
 
 
 log = logging.getLogger("FlexLux")
@@ -23,7 +23,7 @@ class BrightnessBackend(Protocol):
     def allows_black_dimming(self, display: str) -> bool: ...
     # Gamma controller key of the display's own output, for tinting it alone,
     # or None when the backend cannot identify it.
-    def warmth_output_key(self, display: str) -> Optional[int]: ...
+    def warmth_output_key(self, display: str) -> Optional[Union[int, str]]: ...
     # Identifier of the physical monitor that stays the same across restarts,
     # reconnection and mirroring, or None when it has none. Identical monitors
     # without serial numbers share one.

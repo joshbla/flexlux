@@ -40,6 +40,10 @@ class DailySchedule:
         night, wake, day = self._offsets()
         return night <= wake and wake <= day and day > 0
 
+    def has_zero_wake(self):
+        """True when wake-up has zero duration (wake_start == day_start)."""
+        return self.wake_start == self.day_start
+
     def phase_and_progress(self, minute):
         """The phase at a minute of the day, and how far into night it is.
 
@@ -56,6 +60,20 @@ class DailySchedule:
             return WAKE_UP, 1.0 - (t - wake) / (day - wake)
         return DAY, 0.0
 
+    def crossed_wake_while_awake(self, last_at, now, max_awake_gap_s=60.0):
+        """True when a zero-minute wake occurred in (last_at, now] without sleep."""
+        if last_at is None or not self.has_zero_wake():
+            return False
+        delta = (now - last_at).total_seconds()
+        if delta <= 0 or delta > max_awake_gap_s:
+            return False
+        return next_time_of_day(last_at, self.wake_start) <= now
+
+
+def minute_of_day(dt):
+    """Local time of day in minutes (fractional)."""
+    return dt.hour * 60 + dt.minute + dt.second / 60 + dt.microsecond / 60_000_000
+
 
 def next_time_of_day(after, minute):
     """The first local datetime strictly after `after` at a minute of the day."""
@@ -63,6 +81,18 @@ def next_time_of_day(after, minute):
     if candidate <= after:
         candidate += timedelta(days=1)
     return candidate
+
+
+def pause_until_for_phase(now, schedule, phase):
+    """When a manual pause started during `phase` should automatically end.
+
+    During wake-up, pausing until the next wake_start would wrap ~24 hours
+    and leave evening warmth stuck through the entire day, so a wake-up pause
+    ends at day_start instead. Outside wake-up, a pause lasts until the next
+    wake_start.
+    """
+    boundary = schedule.day_start if phase == WAKE_UP else schedule.wake_start
+    return next_time_of_day(now, boundary)
 
 
 def dimming_progress(phase, progress):
@@ -91,7 +121,7 @@ def scheduled_brightness(progress, day_value, night_value):
     alone.
     """
     day_value = max(100, day_value)
-    if day_value <= night_value:
+    if night_value >= 100 or day_value <= night_value:
         return float(day_value)
     return day_value + (night_value - day_value) * progress
 

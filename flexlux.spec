@@ -4,6 +4,22 @@ import os
 
 block_cipher = None
 
+
+def read_version(init_path):
+    """VERSION from flexlux/__init__.py, parsed without importing the package
+    (importing it would set up the app's logging)."""
+    import ast
+    with open(init_path, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), init_path)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == 'VERSION' for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise SystemExit(f'VERSION not found in {init_path}')
+
+
+VERSION = read_version(os.path.join(SPECPATH, 'flexlux', '__init__.py'))
+
 # Determine the correct separator for data files based on the platform
 if sys.platform.startswith('win'):
     data_separator = ';'
@@ -66,7 +82,9 @@ if sys.platform == 'darwin':
         name='flexlux.app',
         icon='assets/icon.png' if os.path.exists('assets/icon.png') else None,
         bundle_identifier='com.flexlux.app',
+        version=VERSION,
         info_plist={
+            'CFBundleVersion': VERSION,
             'NSHighResolutionCapable': 'True',
             'LSUIElement': '1',  # Hide from dock since it's a menu bar app
         }

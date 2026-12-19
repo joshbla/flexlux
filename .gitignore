@@ -45,4 +45,5 @@ desktop.ini
 
 # Project specific
 test_*.py
-*.log 
+!tests/test_*.py
+*.log

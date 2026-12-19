@@ -106,24 +106,47 @@ class PanelTyping(QObject):
         o.lib.class_replaceMethod(window_class, selector, ctypes.cast(self._can_become_key, ctypes.c_void_p), b'c@:')
 
     def _take_keyboard(self):
-        o = self._objc
         ns_window = self._ns_window()
         if not ns_window:
             log.warning("Could not obtain the panel's NSWindow, typing stays with the front app")
             return
         self._allow_key_window(ns_window)
         self._typing_window = ns_window
-        if not o.ask_bool(self._ns_app, o.sel(b'isActive')):
-            workspace = o.send(o.cls(b'NSWorkspace'), o.sel(b'sharedWorkspace'))
-            front = o.send(workspace, o.sel(b'frontmostApplication'))
-            pid = o.ask_int(front, o.sel(b'processIdentifier')) if front else None
-            self._previous_pid = pid if pid != os.getpid() else None
-            o.send_bool(self._ns_app, o.sel(b'activateIgnoringOtherApps:'), True)
+        if self._previous_pid is None:
+            self._previous_pid = self._activate()
         # Makes the panel's view first responder as well as the window key.
         self._panel.activateWindow()
 
+    def _activate(self):
+        """Bring FlexLux to the front. Returns the pid of the app that was in
+        front, or None when FlexLux already was."""
+        o = self._objc
+        if o.ask_bool(self._ns_app, o.sel(b'isActive')):
+            return None
+        workspace = o.send(o.cls(b'NSWorkspace'), o.sel(b'sharedWorkspace'))
+        front = o.send(workspace, o.sel(b'frontmostApplication'))
+        pid = o.ask_int(front, o.sel(b'processIdentifier')) if front else None
+        o.send_bool(self._ns_app, o.sel(b'activateIgnoringOtherApps:'), True)
+        return pid if pid != os.getpid() else None
+
+    def run_in_front(self, show_dialog):
+        """Run a modal dialog (show_dialog returns its result) with FlexLux in
+        front, so the dialog is not hidden behind other windows and takes the
+        keyboard, then give the keyboard back to the app that was in front."""
+        pid = self._activate()
+        try:
+            return show_dialog()
+        finally:
+            if pid is not None:
+                QTimer.singleShot(_RETURN_DELAY_MS, lambda: self._return_keyboard(pid))
+
     def release(self):
         """Call when the panel hides."""
+        # Without key status a field kept focused would show a caret that
+        # cannot type when the panel next opens.
+        focused = self._panel.focusWidget()
+        if focused is not None:
+            focused.clearFocus()
         if self._typing_window is None:
             return
         self._typing_window = None

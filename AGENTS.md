@@ -17,7 +17,7 @@ python3 -m flexlux
 
 The app starts as a **system tray icon** — it does not open a visible window by default. Click the tray icon to toggle the brightness slider. Right-click for Quit.
 
-- **Slider left (0–100):** artificial darkening overlay (PyQt5 translucent window)
+- **Slider left (0–100):** software dimming (macOS display transfer tables where available; translucent overlays otherwise)
 - **Slider center (100):** minimum hardware brightness, no overlay
 - **Slider right (100–200):** increase hardware brightness
 
@@ -54,4 +54,4 @@ Produces a platform-specific executable in `dist/`. See `README.md` for details.
 
 ### Tests
 
-No automated test suite exists in this repo (test files are `.gitignore`d).
+With the virtual environment activated, use `python -m tests` from the project root, or name individual suites (`python -m tests profiles panel`). On macOS and Linux you can also use `venv/bin/python -m tests` directly. The checks use simulated displays and an offscreen Qt platform. Keep tests independent of the live app, user settings and hardware. Physical display behavior still needs hardware verification.

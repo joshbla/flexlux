@@ -17,6 +17,8 @@ class PlatformUIConfig:
     # Keep overlays offscreen when transparent so WindowServer does not
     # composite full-screen alpha layers at neutral brightness.
     hide_transparent_overlay: bool
+    # Drawn around a control that has keyboard focus, matching the system's.
+    focus_ring_color: str
 
 
 _MACOS = PlatformUIConfig(
@@ -34,6 +36,7 @@ _MACOS = PlatformUIConfig(
     use_manual_tray_menu=True,
     panel_needs_typing_help=True,
     hide_transparent_overlay=True,
+    focus_ring_color="#b3409cff",
 )
 
 _WINDOWS = PlatformUIConfig(
@@ -45,6 +48,7 @@ _WINDOWS = PlatformUIConfig(
     use_manual_tray_menu=False,
     panel_needs_typing_help=False,
     hide_transparent_overlay=False,
+    focus_ring_color="#ffffff",
 )
 
 _LINUX = PlatformUIConfig(
@@ -56,6 +60,7 @@ _LINUX = PlatformUIConfig(
     use_manual_tray_menu=False,
     panel_needs_typing_help=False,
     hide_transparent_overlay=False,
+    focus_ring_color="#ffffff",
 )
 
 

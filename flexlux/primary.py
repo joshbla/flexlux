@@ -1,14 +1,10 @@
 """One primary choice per set of monitors in this computer's settings."""
 
-import hashlib
-import json
+from flexlux.profiles import setup_hash
 
 
 def setup_key(connected):
-    # Enumeration order can change on reconnect. EDID strings may contain
-    # separators and QSettings keys can be case insensitive on Windows.
-    encoded = json.dumps(sorted(connected)).encode('ascii')
-    return 'primary_by_setup/' + hashlib.sha256(encoded).hexdigest()
+    return 'primary_by_setup/' + setup_hash(connected)
 
 
 def migrate_primary(settings, connected):
